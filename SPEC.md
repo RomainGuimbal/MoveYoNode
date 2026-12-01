@@ -111,10 +111,10 @@ operators in section 3 obey section 2.
 |---|---|---|
 | Level math | `find_level_from_path`, `node_group_level`, `get_level_from_ng`, `resolve_library_path` | Number in a file name; required level of a group; current level of a group; the file a group is stored in, `None` when that is the session file |
 | Discovery | `level_files`, `all_blend_files` | Level files sorted by level; the `.blend` set to scan |
-| Reference index | `group_references`, `referencing_files`, `file_contains_node_group` | One BAT pass over the folder giving `group name -> files`, plus an `UNREADABLE` key |
+| Reference index | `group_references`, `referencing_files`, `file_contains_node_group`, `_file_index` | One BAT pass over the folder giving `group name -> files`, plus an `UNREADABLE` key. Each file's contribution is cached on its `(mtime, size)`, so only files that changed are read again |
 | File inspection | `bat_utils`: `local_node_group_name`, `library_path`, `node_groups_in_blend`, `libraries_in_blend` | Reads `NT`/`LI` blocks; `library_path` must read `(b"id", b"lib")` because `bNodeTree` has no top-level `lib` |
 | Settings indirection | `preferences.settings()` -> `Settings` | Dataclass mirroring the registered `AddonPreferences`, and the source of truth when the add-on is not enabled; RNA structs cannot be instantiated outside the registry |
-| Background rewriting | `_blender_command`, `_run_blender_script`, `_store_group_script`, `_move_group_script`, `_rename_group_script`, `_remap_script`, `_run_in_parallel`, `_script_succeeded` | Generated scripts, one per rewrite task, split across worker processes |
+| Background rewriting | `_blender_command`, `_run_blender_script`, `_move_group_script`, `_rename_group_script`, `_remap_script`, `_run_in_parallel`, `_script_succeeded` | Generated scripts, one per rewrite task, split across worker processes: one per core up to eight, chunks balanced by file size |
 | Analysis / GUI split | `find_users` (pure), `open_pinned_windows` (GUI only) | Keeps the socket analysis usable in `--background` |
 
 Every link is created with `relative=True`, so a project folder can be moved
@@ -127,10 +127,12 @@ the session cannot reliably read back.
 
 `move_ng_to_level_file` is one path for both the local and the linked case: it
 resolves the group's home, refuses when the target is that home, then runs
-`_store_group_script` (target appends the group) before `_move_group_script`
-(old home hands its users over to a link and drops its copy). The group exists
-twice for the length of one subprocess, so a failure there leaves the project
-untouched rather than losing the only copy.
+`_move_group_script`, which appends the group to the target and then has the
+old home hand its users over to a link and drop its copy. Both stages share one
+process, because a Blender startup is a real cost and it is the order of the
+steps that protects the data. The group exists twice between the two saves, so
+a failure in the second stage leaves both copies on disk rather than losing the
+only one.
 
 Both operations look their targets up in `group_references()` rather than
 re-reading files per check, and collect the followers *before* touching disk —

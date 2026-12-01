@@ -151,72 +151,37 @@ def _run_blender_script(script: str, echo_prefix: str = "[") -> subprocess.Compl
 def _move_group_script(source_path, target_filepath, ng_name):
     """Script that takes the group out of `source_path`, which ends up linking it.
 
-    The process opens the file itself: it starts from a factory startup, so
-    nothing is loaded yet. The order after that is not negotiable:
+    Two stages, in this order, and the order is what matters:
 
-    1. Link the group from the target. That gives the users something to be
-       moved onto while the local copy is still alive.
-    2. ``user_remap`` while the local copy exists. Removing first frees the
-       datablock under the group nodes that point at it, which loses them.
-    3. Drop the local copy and save once. Users left in this file now point at
-       the linked group. A file that only stored the group has no users to
-       hand over, so the link is dropped on save and the group is simply gone
-       from here — the expected end state.
+    1. The target stores the group. It is *appended*, not linked and made
+       local afterwards: appending makes the named datablock local while
+       leaving the groups it uses linked where they already live, which is the
+       dependency relationship the level rule asks for. Forcing the whole chain
+       local and then dropping it (the earlier approach) leaves the group's own
+       group nodes pointing at nothing. When the target already links the
+       group, its group nodes use that link, so the append produces a second
+       datablock, the users are moved onto it and the link goes: the target
+       stores the group exactly once.
+    2. The old home hands its users over: the group is linked from the target
+       first, so the users have something to be moved onto while the local copy
+       is still alive, then ``user_remap`` runs, then the local copy is dropped
+       and the file is saved. Removing first frees the datablock under the
+       group nodes that point at it, which loses them. A file that only stored
+       the group has no users to hand over, so the link is dropped on save and
+       the group is simply gone from here — the expected end state.
 
-    Saving once is what keeps this safe: until the save, the session holds the
-    old copy and the users still resolve, so a failure writes nothing.
-    """
-    return (
-        "import bpy, traceback\n"
-        f"source = {str(source_path)!r}\n"
-        f"target = {str(target_filepath)!r}\n"
-        f"name = {ng_name!r}\n"
-        "try:\n"
-        "    bpy.ops.wm.open_mainfile(filepath=source)\n"
-        "    local = bpy.data.node_groups.get(name)\n"
-        "    if local is None or local.library is not None:\n"
-        "        print('[ERROR]', name, 'is not stored in', source)\n"
-        "        print('[moved] False')\n"
-        "    else:\n"
-        "        with bpy.data.libraries.load(target, link=True, relative=True) as (_, data_to):\n"
-        "            data_to.node_groups = [name]\n"
-        "        linked = data_to.node_groups[0]\n"
-        "        if linked is None:\n"
-        "            print('[ERROR]', name, 'is not stored in', target)\n"
-        "            print('[moved] False')\n"
-        "        else:\n"
-        "            local.user_remap(linked)\n"
-        "            local.use_fake_user = False\n"
-        "            bpy.data.node_groups.remove(local)\n"
-        "            bpy.ops.wm.save_mainfile(filepath=source)\n"
-        "            print('[Moved]', name, '->', target)\n"
-        "            print('[moved] True')\n"
-        "except Exception as e:\n"
-        "    print('[ERROR] move failed, nothing written: %s' % e)\n"
-        "    traceback.print_exc()\n"
-        "    print('[moved] False')\n"
-    )
-
-
-def _store_group_script(target_filepath, source_path, ng_name):
-    """Script that puts the group into the target file as a local datablock.
-
-    The group is *appended*, not linked and made local afterwards. Appending
-    makes the named datablock local while leaving the groups it uses linked
-    where they already live, which is the dependency relationship the level
-    rule asks for. Forcing the whole chain local and then dropping it (the
-    earlier approach) leaves the group's own group nodes pointing at nothing.
-
-    When the target already links the group, that link is what its group nodes
-    use. The append produces a second datablock, so the users are moved onto it
-    and the link is removed: the target stores the group exactly once.
+    Both stages share one process because a Blender startup is a real cost,
+    and it is the order of the steps, not the process boundary, that protects
+    the data: if the second stage fails, the group is stored in both files and
+    nothing is lost. Each stage saves once, at its end, so a stage that raises
+    has written nothing.
     """
     return (
         "import bpy, os, traceback\n"
         f"source = {str(source_path)!r}\n"
         f"target = {str(target_filepath)!r}\n"
         f"name = {ng_name!r}\n"
-        "try:\n"
+        "def store():\n"
         "    if os.path.isfile(target):\n"
         "        bpy.ops.wm.open_mainfile(filepath=target)\n"
         "    else:\n"
@@ -224,28 +189,46 @@ def _store_group_script(target_filepath, source_path, ng_name):
         "    existing = bpy.data.node_groups.get(name)\n"
         "    if existing is not None and existing.library is None:\n"
         "        print('[ERROR]', target, 'already stores', name)\n"
-        "        print('[stored] False')\n"
-        "    else:\n"
-        "        with bpy.data.libraries.load(source, link=False, relative=True) as (_, data_to):\n"
-        "            data_to.node_groups = [name]\n"
-        "        appended = data_to.node_groups[0]\n"
-        "        if appended is None:\n"
-        "            print('[ERROR]', name, 'is not stored in', source)\n"
-        "            print('[stored] False')\n"
-        "        else:\n"
-        "            if existing is not None:\n"
-        "                existing.user_remap(appended)\n"
-        "                bpy.data.node_groups.remove(existing)\n"
-        "                appended.name = name\n"
-        "            appended.use_fake_user = True\n"
-        "            bpy.data.orphans_purge(do_recursive=True)\n"
-        "            bpy.ops.wm.save_as_mainfile(filepath=target, check_existing=False)\n"
-        "            print('[Stored]', name, '->', target)\n"
-        "            print('[stored] True')\n"
+        "        return False\n"
+        "    with bpy.data.libraries.load(source, link=False, relative=True) as (_, data_to):\n"
+        "        data_to.node_groups = [name]\n"
+        "    appended = data_to.node_groups[0]\n"
+        "    if appended is None:\n"
+        "        print('[ERROR]', name, 'is not stored in', source)\n"
+        "        return False\n"
+        "    if existing is not None:\n"
+        "        existing.user_remap(appended)\n"
+        "        bpy.data.node_groups.remove(existing)\n"
+        "        appended.name = name\n"
+        "    appended.use_fake_user = True\n"
+        "    bpy.data.orphans_purge(do_recursive=True)\n"
+        "    bpy.ops.wm.save_as_mainfile(filepath=target, check_existing=False)\n"
+        "    print('[Stored]', name, '->', target)\n"
+        "    return True\n"
+        "def handover():\n"
+        "    bpy.ops.wm.open_mainfile(filepath=source)\n"
+        "    local = bpy.data.node_groups.get(name)\n"
+        "    if local is None or local.library is not None:\n"
+        "        print('[ERROR]', name, 'is not stored in', source)\n"
+        "        return False\n"
+        "    with bpy.data.libraries.load(target, link=True, relative=True) as (_, data_to):\n"
+        "        data_to.node_groups = [name]\n"
+        "    linked = data_to.node_groups[0]\n"
+        "    if linked is None:\n"
+        "        print('[ERROR]', name, 'is not stored in', target)\n"
+        "        return False\n"
+        "    local.user_remap(linked)\n"
+        "    local.use_fake_user = False\n"
+        "    bpy.data.node_groups.remove(local)\n"
+        "    bpy.ops.wm.save_mainfile(filepath=source)\n"
+        "    print('[Moved]', name, '->', target)\n"
+        "    return True\n"
+        "try:\n"
+        "    print('[moved]', bool(store() and handover()))\n"
         "except Exception as e:\n"
-        "    print('[ERROR] store failed, nothing written: %s' % e)\n"
+        "    print('[ERROR] move failed: %s' % e)\n"
         "    traceback.print_exc()\n"
-        "    print('[stored] False')\n"
+        "    print('[moved] False')\n"
     )
 
 
@@ -317,13 +300,37 @@ def _remap_script(files, ng_name, parent_file, new_name=None):
     )
 
 
+# More concurrent Blender processes than this only compete for the same disk.
+MAX_WORKERS = 8
+
+
+def _size(path) -> int:
+    """Size in bytes, or 0 for a file that has just disappeared."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
 def _run_in_parallel(files, script_factory, max_workers=None):
-    """Split files across a few Blender processes and run them concurrently."""
+    """Split files across a few Blender processes and run them concurrently.
+
+    Each process costs about half a second of Blender startup before it does
+    anything, so the batch is spread over the cores up to a ceiling. The
+    biggest files are handed out first and each one goes to the least loaded
+    chunk: a single large file must not end up trailing behind the others in
+    the same process.
+    """
     if not files:
         return
-    workers = max_workers or min(2, os.cpu_count() or 2, len(files))
-    chunks = [files[i::workers] for i in range(workers)]
+    sizes = {f: _size(f) for f in files}
+    workers = max_workers or min(MAX_WORKERS, os.cpu_count() or 2, len(files))
+
+    chunks: list[list[Path]] = [[] for _ in range(workers)]
+    for path in sorted(files, key=lambda p: sizes[p], reverse=True):
+        min(chunks, key=lambda c: sum(sizes[p] for p in c)).append(path)
     chunks = [c for c in chunks if c]
+
     with ThreadPoolExecutor(max_workers=len(chunks)) as ex:
         list(ex.map(lambda c: _run_blender_script(script_factory(c)), chunks))
 
@@ -336,6 +343,43 @@ def all_blend_files(context=None) -> list[Path]:
 
 # Key under which group_references() reports files it could not parse.
 UNREADABLE = "\0unreadable"
+
+# What one file contributes to the reference index, kept between calls: reading
+# a .blend with BAT is the slowest part of an operation, and the answer only
+# changes when the file does. Keyed on the file's stat, so a rewrite — by this
+# add-on or by the user — invalidates that one entry and nothing else.
+_index_cache: dict[Path, tuple[tuple[int, int], set[str], set[Path]]] = {}
+
+
+def _bat_open_cached():
+    """BAT's shared blend-file opener, or None when BAT cannot be imported."""
+    try:
+        from blender_asset_tracer.blendfile import open_cached
+    except ImportError:
+        return None
+    return open_cached
+
+
+def _file_index(path, open_cached):
+    """The groups a .blend stores and the libraries it links, both from BAT.
+
+    Cached on ``(mtime, size)``: a file that has not changed since the last
+    scan is not read again, which is what makes the second and later
+    operations in a session stop paying for the whole folder.
+    """
+    stat = path.stat()
+    key = (stat.st_mtime_ns, stat.st_size)
+    cached = _index_cache.get(path)
+    if cached is not None and cached[0] == key:
+        return cached[1], cached[2]
+
+    with open_cached(path) as bfile:
+        groups = bat_utils.node_groups_in_blend(bfile)
+        stored = {g["name"] for g in groups if not g["linked"]}
+        linked = {Path(lib) for lib in bat_utils.libraries_in_blend(bfile)}
+
+    _index_cache[path] = (key, stored, linked)
+    return stored, linked
 
 
 def group_references(context=None) -> dict[str, set[Path]]:
@@ -355,17 +399,19 @@ def group_references(context=None) -> dict[str, set[Path]]:
     linked: dict[Path, set[Path]] = {}
     unreadable: set[Path] = set()
 
-    try:
-        from blender_asset_tracer.blendfile import open_cached
-    except ImportError:
+    open_cached = _bat_open_cached()
+    if open_cached is None:
         return {UNREADABLE: set(files)}
+
+    # A file that was deleted or renamed out of the project must not keep
+    # answering from the cache.
+    present = set(files)
+    for stale in [p for p in _index_cache if p not in present]:
+        del _index_cache[stale]
 
     for path in files:
         try:
-            with open_cached(path) as bfile:
-                groups = bat_utils.node_groups_in_blend(bfile)
-                stored[path] = {g["name"] for g in groups if not g["linked"]}
-                linked[path] = {Path(lib) for lib in bat_utils.libraries_in_blend(bfile)}
+            stored[path], linked[path] = _file_index(path, open_cached)
         except Exception as exc:
             print(f"{RED}[BAT ERROR] {path}: {exc}{RESET}")
             unreadable.add(path)
@@ -436,8 +482,8 @@ def move_ng_to_level_file(ng_name: str, level) -> bool:
 
     Both cases run the same two steps, in this order: the target appends the
     group, then the group's old home replaces its local copy with a link. The
-    group is stored twice for the length of one subprocess, so a failure there
-    leaves the project as it was instead of losing the only copy.
+    group is stored twice between the two saves, so a failure in the second
+    step leaves both copies on disk instead of losing the only one.
     """
     target_filepath = preferences.level_file_path(level)
     target = Path(target_filepath).resolve()
@@ -473,10 +519,6 @@ def move_ng_to_level_file(ng_name: str, level) -> bool:
     if current in (home, target):
         bpy.ops.wm.save_mainfile()
 
-    if not _script_succeeded(
-        _store_group_script(str(target), str(home), ng_name), "[stored] True"
-    ):
-        return False
     if not _script_succeeded(
         _move_group_script(str(home), str(target), ng_name), "[moved] True"
     ):
