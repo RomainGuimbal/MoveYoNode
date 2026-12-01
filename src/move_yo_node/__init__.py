@@ -836,15 +836,52 @@ class MYN_OT_rename_node_group(bpy.types.Operator):
         return context.window_manager.invoke_props_dialog(self)
 
 
+SOCKET_SIDES = ("INPUT", "OUTPUT")
+
+
+def _socket_side(socket_side: str) -> str:
+    """Normalize a socket side, or raise ValueError naming the two valid ones."""
+    side = socket_side.upper()
+    if side not in SOCKET_SIDES:
+        raise ValueError("socket_side must be 'INPUT' or 'OUTPUT'")
+    return side
+
+
+def _iter_interface_sockets(items):
+    """Every socket in an interface, walking into the panels that hold them."""
+    for item in items:
+        if getattr(item, "item_type", "SOCKET") == "SOCKET":
+            yield item
+        else:
+            yield from _iter_interface_sockets(getattr(item, "interface_items", ()))
+
+
+def socket_names(ng: bpy.types.NodeTree, socket_side: str) -> list[str]:
+    """Names of a group's interface sockets on one side, in interface order.
+
+    These are the names a group node exposes in its inputs or outputs, so they
+    are what ``find_users`` looks up on the node that uses the group. Sockets
+    inside a panel count: the panel only groups them in the UI.
+    """
+    side = _socket_side(socket_side)
+    interface = getattr(ng, "interface", None)
+    if interface is None:
+        return []
+
+    names: list[str] = []
+    for socket in _iter_interface_sockets(interface.items_tree):
+        if socket.in_out == side and socket.name not in names:
+            names.append(socket.name)
+    return names
+
+
 def find_users(target_group_name: str, target_socket, socket_side: str) -> dict:
     """Collect every group that uses `target_group_name` on the given socket.
 
     Pure analysis: returns a dict keyed by parent group name. Opening windows is
     left to the caller so this stays usable in background mode.
     """
-    side = socket_side.upper()
-    if side not in ("INPUT", "OUTPUT"):
-        raise ValueError("socket_side must be 'INPUT' or 'OUTPUT'")
+    side = _socket_side(socket_side)
 
     target_ng = bpy.data.node_groups.get(target_group_name)
     if target_ng is None:
@@ -957,39 +994,116 @@ def open_pinned_windows(users: dict):
     for new_win, name, ng in created:
         space = new_win.screen.areas[0].spaces.active
         if space and space.type == "NODE_EDITOR":
-            space.tree_type = "GeometryNodeTree"
+            # The editor must match the tree it shows: the parents of a group
+            # are usually geometry trees, but a shader group has shader parents.
+            space.tree_type = ng.bl_idname
             space.pin = True
             space.node_tree = ng
+
+
+def _active_group_node(context):
+    """The group node active in the node editor, or None when there is none."""
+    space = getattr(context, "space_data", None)
+    tree = getattr(space, "edit_tree", None)
+    if tree is None or tree.nodes.active is None:
+        return None
+    node = tree.nodes.active
+    if node.type != "GROUP" or node.node_tree is None:
+        return None
+    return node
+
+
+# Value a dropdown holds when it has nothing to offer. An empty item list cannot
+# be drawn, and a node group or socket is never named this through the UI.
+NOT_LISTED = "-"
+
+
+def _node_group_items(self, context):
+    """Every node group in the session, for the group dropdown."""
+    items = [
+        (ng.name, ng.name, ng.library.filepath if ng.library else "Local group")
+        for ng in bpy.data.node_groups
+        if hasattr(ng, "nodes")
+    ]
+    return items or [(NOT_LISTED, "No node group", "")]
+
+
+def _socket_items(self, context):
+    """The chosen group's sockets on the chosen side, for the socket dropdown."""
+    ng = bpy.data.node_groups.get(self.target_group_name)
+    if ng is None:
+        return [(NOT_LISTED, "No socket", "")]
+    names = socket_names(ng, self.socket_side)
+    return [(name, name, "") for name in names] or [(NOT_LISTED, "No socket", "")]
+
+
+def _select_first_available_socket(self):
+    """Point the socket dropdown at its first item."""
+    self.target_socket = _socket_items(self, None)[0][0]
+
+
+def _reselect_socket(self, context):
+    """Keep the socket dropdown on a socket the new group or side offers."""
+    _select_first_available_socket(self)
 
 
 class MYN_OT_find_nodegroup_socket_users(bpy.types.Operator):
     bl_idname = "nodes.myn_find_nodegroup_socket_users"
     bl_label = "MYN - Find Node Group Socket Users"
     bl_description = (
-        "Find every node group that uses the target node group and has a "
-        "connection on the specified socket, then open pinned GN windows"
+        "Find every node group that uses the selected node group and has a "
+        "connection on the selected socket, then open pinned GN windows"
     )
 
-    target_group_name: bpy.props.StringProperty(name="Target Node Group", default="")
-    target_socket: bpy.props.StringProperty(name="Socket Name", default="")
+    target_group_name: bpy.props.EnumProperty(
+        name="Node Group",
+        description="Node group whose users are reported",
+        items=_node_group_items,
+        update=_reselect_socket,
+    )
     socket_side: bpy.props.EnumProperty(
         name="Socket Side",
         items=[("INPUT", "Input", ""), ("OUTPUT", "Output", "")],
         default="OUTPUT",
+        update=_reselect_socket,
+    )
+    target_socket: bpy.props.EnumProperty(
+        name="Socket",
+        description="Socket of the node group to look for",
+        items=_socket_items,
     )
 
     def execute(self, context):
+        ng = bpy.data.node_groups.get(self.target_group_name)
+        if ng is None:
+            self.report({"ERROR"}, "Select a node group")
+            return {"CANCELLED"}
+        # A dropdown keeps a value that the current side may no longer offer.
+        if self.target_socket not in socket_names(ng, self.socket_side):
+            self.report(
+                {"ERROR"},
+                f"Select an {self.socket_side.lower()} socket of '{ng.name}'",
+            )
+            return {"CANCELLED"}
+
         try:
-            users = find_users(self.target_group_name, self.target_socket, self.socket_side)
+            users = find_users(ng.name, self.target_socket, self.socket_side)
         except ValueError as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
-        report_users(users, self.target_group_name, self.target_socket, self.socket_side)
+        report_users(users, ng.name, self.target_socket, self.socket_side)
         if not bpy.app.background:
             open_pinned_windows(users)
         return {"FINISHED"}
 
     def invoke(self, context, event):
+        # Start on the group the user is looking at: this is run from the node
+        # editor, where the active group node is the likely target.
+        names = [item[0] for item in _node_group_items(self, context)]
+        node = _active_group_node(context)
+        active = node.node_tree.name if node is not None else None
+        self.target_group_name = active if active in names else names[0]
+        _select_first_available_socket(self)
         return context.window_manager.invoke_props_dialog(self)
 
 

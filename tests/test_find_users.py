@@ -6,7 +6,7 @@ windows is the caller's job (open_pinned_windows).
 
 import bpy
 
-from move_yo_node import find_users, report_users
+from move_yo_node import find_users, report_users, socket_names
 from tests import MynTestCase
 
 
@@ -94,3 +94,67 @@ class TestReportUsers(MynTestCase):
     def test_report_handles_empty_users(self):
         self.open_level(0)
         report_users({}, "BaseGroup", 0, "OUTPUT")
+
+
+class TestSocketNames(MynTestCase):
+    """The socket dropdown is filled from here, so the names must match what
+    find_users() later looks up on the parent's group node."""
+
+    def setUp(self):
+        super().setUp()
+        self.open_level(0)
+
+    def test_lists_each_side_in_interface_order(self):
+        ng = bpy.data.node_groups.new("Sided", "GeometryNodeTree")
+        ng.interface.new_socket(
+            "Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"
+        )
+        ng.interface.new_socket("Factor", in_out="INPUT", socket_type="NodeSocketFloat")
+        ng.interface.new_socket("Result", in_out="OUTPUT", socket_type="NodeSocketFloat")
+        self.assertEqual(socket_names(ng, "INPUT"), ["Geometry", "Factor"])
+        self.assertEqual(socket_names(ng, "OUTPUT"), ["Result"])
+
+    def test_side_without_sockets_is_empty(self):
+        ng = bpy.data.node_groups.new("OutputOnly", "GeometryNodeTree")
+        ng.interface.new_socket("Result", in_out="OUTPUT", socket_type="NodeSocketFloat")
+        self.assertEqual(socket_names(ng, "INPUT"), [])
+
+    def test_socket_inside_a_panel_is_listed(self):
+        ng = bpy.data.node_groups.new("Panelled", "GeometryNodeTree")
+        ng.interface.new_socket("Factor", in_out="INPUT", socket_type="NodeSocketFloat")
+        panel = ng.interface.new_panel("Shaping")
+        ng.interface.new_socket(
+            "Gain", in_out="INPUT", socket_type="NodeSocketFloat", parent=panel
+        )
+        self.assertEqual(socket_names(ng, "INPUT"), ["Factor", "Gain"])
+
+    def test_bad_side_raises(self):
+        with self.assertRaises(ValueError):
+            socket_names(bpy.data.node_groups["BaseGroup"], "SIDEWAYS")
+
+
+class TestFindUsersOperator(MynTestCase):
+    """Runs headless: the analysis and its report, without opening windows."""
+
+    def setUp(self):
+        super().setUp()
+        self.open_level(0)
+        consumer = bpy.data.node_groups.new("Consumer", "GeometryNodeTree")
+        _add_group_node(consumer, bpy.data.node_groups["BaseGroup"], "BaseNode")
+
+    def test_operator_runs_with_dropdown_values(self):
+        result = bpy.ops.nodes.myn_find_nodegroup_socket_users(
+            target_group_name="BaseGroup",
+            socket_side="OUTPUT",
+            target_socket="Geometry",
+        )
+        self.assertEqual(result, {"FINISHED"})
+
+    def test_operator_opens_no_window_in_background(self):
+        windows_before = len(bpy.context.window_manager.windows)
+        bpy.ops.nodes.myn_find_nodegroup_socket_users(
+            target_group_name="BaseGroup",
+            socket_side="OUTPUT",
+            target_socket="Geometry",
+        )
+        self.assertEqual(len(bpy.context.window_manager.windows), windows_before)
