@@ -36,8 +36,10 @@ file that uses the group links it from that home.
   library block is there. "Does this file use group X" must be answered by
   following the library chain, never by looking for the group's `NT` block.
 * A group's level is `-1` when it is local, and the level of its library when it
-  is linked. A group's *required* level is `max(level of each group it uses)+1`,
-  where an unlinked dependency counts as level 0.
+  is linked. A group's *required* level is `max(level of each group it uses)+1`.
+  Every dependency must already be stored in a level file: a dependency that is
+  still local, or linked from a file whose name carries no level, makes the
+  required level unknowable, so it is refused rather than counted as level 0.
 
 ---
 
@@ -48,7 +50,9 @@ Every operation must leave the project satisfying all of these.
 1. **One home.** A group is stored in exactly one file. A move removes it from
    the old home, never copies it.
 2. **Level rule.** After a move, the group's new level is strictly above every
-   dependency, and no file links a group stored above it.
+   dependency, and no file links a group stored above it. A move whose target
+   level is not strictly above every dependency — or whose dependency has no
+   level yet — is refused, not attempted.
 3. **Every user follows.** After a move or rename, *every* file that references
    the group resolves it, whatever its level — a file below or beside the
    group can still link it. Filtering by level is the bug this rule exists to
@@ -60,7 +64,11 @@ Every operation must leave the project satisfying all of these.
 5. **No silent duplicate.** Storing a group where it already lives is refused,
    not performed.
 6. **No dragged dependencies.** Linking a group also pulls in the groups it
-   uses. Only the named group ends up stored in the target.
+   uses. Only the named group ends up stored in the target. This is checked
+   twice: the level guard refuses a group whose dependencies are not stored
+   below the target, and the appending subprocess refuses to save when a group
+   other than the moved one became local, because appending copies every
+   dependency that is still local in the source.
 7. **Unreadable is not skippable.** A `.blend` that BAT cannot parse is treated
    as a possible user and included in the rewrite, never silently dropped.
 8. **Failures are reported, not swallowed.** A subprocess reports success
@@ -86,7 +94,11 @@ preferences panel) plus the test module covering it.
 What the user actually observes:
 
 * **Move** proposes the level the group's dependencies allow and lets them
-  change it before confirming. The group leaves its old file, the current file
+  change it before confirming. A target below that level is refused with
+  `needs level <n> or above`, and a group whose dependency is not stored in a
+  level file yet is refused with `'<dep>' must be sent to a lower level first`;
+  in both cases no file is written and the group stays home. Otherwise the group
+  leaves its old file still linked to everything it uses, the current file
   is reloaded from disk, and Blender's undo does not cover the other files —
   the work already happened on disk when the operator returns.
 * **Rename** renames in the stored file, then in every file that links it.
@@ -109,7 +121,7 @@ operators in section 3 obey section 2.
 
 | Area | API | Notes |
 |---|---|---|
-| Level math | `find_level_from_path`, `node_group_level`, `get_level_from_ng`, `resolve_library_path` | Number in a file name; required level of a group; current level of a group; the file a group is stored in, `None` when that is the session file |
+| Level math | `find_level_from_path`, `dependency_level`, `node_group_level`, `get_level_from_ng`, `resolve_library_path` | Number in a file name; the level of one dependency, raising `ValueError` when it has none; required level of a group; current level of a group; the file a group is stored in, `None` when that is the session file |
 | Discovery | `level_files`, `all_blend_files` | Level files sorted by level; the `.blend` set to scan |
 | Reference index | `group_references`, `referencing_files`, `file_contains_node_group`, `_file_index` | One BAT pass over the folder giving `group name -> files`, plus an `UNREADABLE` key. Each file's contribution is cached on its `(mtime, size)`, so only files that changed are read again |
 | File inspection | `bat_utils`: `local_node_group_name`, `library_path`, `node_groups_in_blend`, `libraries_in_blend` | Reads `NT`/`LI` blocks; `library_path` must read `(b"id", b"lib")` because `bNodeTree` has no top-level `lib` |
@@ -126,13 +138,20 @@ preference: a subprocess from another build would rewrite files with a version
 the session cannot reliably read back.
 
 `move_ng_to_level_file` is one path for both the local and the linked case: it
-resolves the group's home, refuses when the target is that home, then runs
+resolves the group's home, refuses when the target is that home, refuses when
+`node_group_level` says the target is too low or cannot be computed, then runs
 `_move_group_script`, which appends the group to the target and then has the
 old home hand its users over to a link and drop its copy. Both stages share one
 process, because a Blender startup is a real cost and it is the order of the
 steps that protects the data. The group exists twice between the two saves, so
 a failure in the second stage leaves both copies on disk rather than losing the
 only one.
+
+Appending is not neutral: the appended tree arrives with every dependency that
+is still local in the source copied alongside it, which would give those groups
+a second home at the wrong level. The appending stage therefore records the
+local group names before the load, then compares after it, and skips the save
+when any name other than the moved group's appeared.
 
 Both operations look their targets up in `group_references()` rather than
 re-reading files per check, and collect the followers *before* touching disk —

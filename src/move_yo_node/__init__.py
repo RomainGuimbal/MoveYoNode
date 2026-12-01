@@ -59,28 +59,41 @@ def resolve_library_path(ng: bpy.types.NodeTree) -> str | None:
     return bpy.path.abspath(ng.library.filepath)
 
 
+def dependency_level(dep: bpy.types.NodeTree) -> int:
+    """Level of a group that another group uses.
+
+    A dependency must already be stored in a level file. A group can only be
+    moved above groups that have a home of their own; anything else raises,
+    because a move would have to drag the dependency into the target as a
+    second local copy, at the wrong level and with two homes.
+    """
+    if not dep.library:
+        raise ValueError(f"'{dep.name}' must be sent to a lower level first")
+    level = find_level_from_path(resolve_library_path(dep))
+    if level == -1:
+        raise ValueError(
+            f"'{dep.name}' is linked from '{dep.library.filepath}', "
+            f"which is not a level file"
+        )
+    return level
+
+
 def node_group_level(ng: bpy.types.NodeTree) -> int:
     """Level a node group must be stored at, given what it depends on.
 
-    A group must live strictly above every group it uses. Local (unlinked)
-    dependencies are treated as level 0, so a group using only local groups
-    can be moved to level 1.
+    A group must live strictly above every group it uses, so this is one above
+    its highest dependency. A dependency with no home yet is refused by
+    ``dependency_level`` instead of counting as level 0: the move keeps the
+    group's group nodes pointing at the files those dependencies live in, and
+    there is no such file for a group that is still local.
     """
     max_lvl = -1
     for node in ng.nodes:
-        if node.type != "GROUP" or node.node_tree is None:
+        if node.type != "GROUP":
             continue
-        dep = node.node_tree
-        if dep.library:
-            lvl = find_level_from_path(resolve_library_path(dep))
-            if lvl == -1:
-                raise ValueError(
-                    f"'{dep.name}' is linked from '{dep.library.filepath}', "
-                    f"which is not a level file"
-                )
-        else:
-            lvl = 0
-        max_lvl = max(max_lvl, lvl)
+        if node.node_tree is None:
+            raise ValueError(f"'{ng.name}' has a group node without a node group")
+        max_lvl = max(max_lvl, dependency_level(node.node_tree))
     return max_lvl + 1
 
 
@@ -161,7 +174,9 @@ def _move_group_script(source_path, target_filepath, ng_name):
        group nodes pointing at nothing. When the target already links the
        group, its group nodes use that link, so the append produces a second
        datablock, the users are moved onto it and the link goes: the target
-       stores the group exactly once.
+       stores the group exactly once. An append also copies any dependency that
+       is still local in the source, so the target is checked for extra local
+       groups before it is saved and the stage refuses rather than write them.
     2. The old home hands its users over: the group is linked from the target
        first, so the users have something to be moved onto while the local copy
        is still alive, then ``user_remap`` runs, then the local copy is dropped
@@ -190,11 +205,21 @@ def _move_group_script(source_path, target_filepath, ng_name):
         "    if existing is not None and existing.library is None:\n"
         "        print('[ERROR]', target, 'already stores', name)\n"
         "        return False\n"
+        "    local_before = {ng.name for ng in bpy.data.node_groups if ng.library is None}\n"
         "    with bpy.data.libraries.load(source, link=False, relative=True) as (_, data_to):\n"
         "        data_to.node_groups = [name]\n"
         "    appended = data_to.node_groups[0]\n"
         "    if appended is None:\n"
         "        print('[ERROR]', name, 'is not stored in', source)\n"
+        "        return False\n"
+        # An append copies every dependency that is still local in the source.
+        # That is the one thing a move must never do, so it is checked before
+        # the save and refused instead: nothing is written, both files intact.
+        "    pointer = appended.as_pointer()\n"
+        "    dragged = [ng.name for ng in bpy.data.node_groups if ng.library is None"
+        " and ng.as_pointer() != pointer and ng.name not in local_before]\n"
+        "    if dragged:\n"
+        "        print('[ERROR] appending', name, 'made', dragged, 'local in', target)\n"
         "        return False\n"
         "    if existing is not None:\n"
         "        existing.user_remap(appended)\n"
@@ -484,6 +509,13 @@ def move_ng_to_level_file(ng_name: str, level) -> bool:
     group, then the group's old home replaces its local copy with a link. The
     group is stored twice between the two saves, so a failure in the second
     step leaves both copies on disk instead of losing the only one.
+
+    A move is refused when it cannot keep the group's dependencies where they
+    are: each dependency has to be stored in a level file below the target
+    already. Appending a group copies any dependency that is still local in its
+    source, so a move allowed past this check would leave the dependency stored
+    twice — at its old level and again inside the target — with every group node
+    of the moved group pointing at the copy instead of at its own home.
     """
     target_filepath = preferences.level_file_path(level)
     target = Path(target_filepath).resolve()
@@ -502,6 +534,21 @@ def move_ng_to_level_file(ng_name: str, level) -> bool:
         return False
     if home == target:
         print(f"{RED}[Move] {ng_name} is already stored in {target.name}{RESET}")
+        return False
+
+    # The group keeps using the tree each dependency lives in; a dependency
+    # that is not stored below the target has no such tree to keep, so the move
+    # is refused before anything is written.
+    try:
+        required = node_group_level(moved_ng)
+    except ValueError as exc:
+        print(f"{RED}[Move] {ng_name}: {exc}{RESET}")
+        return False
+    if level < required:
+        print(
+            f"{RED}[Move] {ng_name} needs level {required} or above: "
+            f"it uses a group stored at level {required - 1}{RESET}"
+        )
         return False
 
     # Everything that referenced the group, gathered while the old location

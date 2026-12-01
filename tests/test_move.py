@@ -5,6 +5,8 @@ import unittest
 import bpy
 
 from move_yo_node import (
+    _move_group_script,
+    _script_succeeded,
     file_contains_node_group,
     get_level_from_ng,
     level_files,
@@ -19,13 +21,28 @@ class TestNodeGroupLevel(MynTestCase):
         self.open_level(0)
         self.assertEqual(node_group_level(bpy.data.node_groups["BaseGroup"]), 0)
 
-    def test_group_using_local_group_is_level_one(self):
-        """A local dependency counts as level 0, so the parent goes to 1."""
+    def test_group_using_local_group_is_refused(self):
+        """A dependency with no home of its own cannot be levelled.
+
+        Counting it as level 0 would let the parent move, and the append would
+        copy the dependency into the target at that level: two homes, and the
+        group node pointing at the copy instead of at its own file.
+        """
         self.open_level(0)
         parent = bpy.data.node_groups.new("LocalParent", "GeometryNodeTree")
         node = parent.nodes.new("GeometryNodeGroup")
         node.node_tree = bpy.data.node_groups["BaseGroup"]
-        self.assertEqual(node_group_level(parent), 1)
+        with self.assertRaises(ValueError) as caught:
+            node_group_level(parent)
+        self.assertIn("must be sent to a lower level first", str(caught.exception))
+
+    def test_group_node_without_a_tree_is_refused(self):
+        """A group node pointing at nothing hides a dependency: refused."""
+        self.open_level(0)
+        ng = bpy.data.node_groups["BaseGroup"]
+        ng.nodes.new("GeometryNodeGroup")
+        with self.assertRaises(ValueError):
+            node_group_level(ng)
 
     def test_group_using_linked_group_is_one_above_it(self):
         self.open_level(1)
@@ -217,6 +234,86 @@ class TestMoveNodeGroup(MynTestCase):
         self.assertIn(
             str(self.paths[0].resolve()),
             self.disk_libraries(self.paths[2]),
+            "the dependency is not linked from its own home",
+        )
+
+    def test_move_refuses_a_group_whose_dependency_has_no_home(self):
+        """The dependency would be copied into the target, so nothing is written."""
+        self.open_level(1)
+        helper = bpy.data.node_groups.new("Helper", "GeometryNodeTree")
+        helper.use_fake_user = True
+        parent = bpy.data.node_groups.new("LocalParent", "GeometryNodeTree")
+        node = parent.nodes.new("GeometryNodeGroup")
+        node.node_tree = helper
+        before = {lvl: self.disk_groups(path) for lvl, path in self.paths.items()}
+
+        self.assertFalse(
+            move_ng_to_level_file("LocalParent", 2),
+            "a move that would drag a local dependency must be refused",
+        )
+
+        for lvl, path in self.paths.items():
+            self.assertEqual(
+                self.disk_groups(path), before[lvl], f"level {lvl} changed"
+            )
+
+    def test_store_refuses_to_append_a_local_dependency(self):
+        """The writing subprocess checks its own work, not just the caller.
+
+        `move_ng_to_level_file` refuses a group whose dependency has no home,
+        so this reaches the script directly: appending copies every local
+        dependency into the target, and the target must be left untouched.
+        """
+        self.open_level(1)
+        helper = bpy.data.node_groups.new("Helper", "GeometryNodeTree")
+        helper.use_fake_user = True
+        parent = bpy.data.node_groups.new("LocalParent", "GeometryNodeTree")
+        parent.nodes.new("GeometryNodeGroup").node_tree = helper
+        parent.use_fake_user = True
+        # The subprocess reads the file, not this session: the source must hold
+        # both groups on disk for the append to find the dependency at all.
+        bpy.ops.wm.save_mainfile()
+        before = self.disk_groups(self.paths[2])
+
+        stored = _script_succeeded(
+            _move_group_script(str(self.paths[1]), str(self.paths[2]), "LocalParent"),
+            "[moved] True",
+        )
+
+        self.assertFalse(stored, "a local dependency must not reach the target")
+        self.assertEqual(self.disk_groups(self.paths[2]), before)
+
+    def test_move_refuses_a_target_level_below_a_dependency(self):
+        """MidGroup uses BaseGroup at level 0, so level 0 cannot store it."""
+        self.open_level(1)
+        before = self.disk_groups(self.paths[0])
+
+        self.assertFalse(
+            move_ng_to_level_file("MidGroup", 0),
+            "a target at or below a dependency must be refused",
+        )
+
+        self.assertEqual(self.disk_groups(self.paths[0]), before)
+        self.assertIn("MidGroup", self.disk_groups(self.paths[1]))
+
+    def test_move_stores_the_group_alone_at_the_top_of_a_chain(self):
+        """A group using the whole chain lands by itself, still linked to it."""
+        self.open_level(3)
+        extra = bpy.data.node_groups.new("Extra", "GeometryNodeTree")
+        node = extra.nodes.new("GeometryNodeGroup")
+        node.node_tree = bpy.data.node_groups["TopGroup"]
+        extra.use_fake_user = True
+        target = self.tmpdir / "SP Level 4.blend"
+        target.unlink(missing_ok=True)
+
+        self.assertTrue(move_ng_to_level_file("Extra", 4))
+
+        stored = self.disk_groups(target)
+        self.assertEqual(set(stored), {"Extra"}, "a dependency was dragged along")
+        self.assertIsNone(stored["Extra"])
+        self.assertIn(
+            str(self.paths[2].resolve()),
+            self.disk_libraries(target),
             "the dependency is not linked from its own home",
         )
 
