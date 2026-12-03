@@ -277,7 +277,7 @@ def link_node_group(target_filepath, ng_name: str):
 # ─────────────────────────── REMAPPING ───────────────────────────────────── #
 
 
-def _remap_script(files, ng_name, parent_file, new_name=None, only_from=None):
+def _remap_script(files, ng_name, parent_file, new_name=None):
     """Script that relinks (and optionally renames) a group in several files.
 
     The replacement is loaded *before* the stale datablock is touched, so the
@@ -288,12 +288,6 @@ def _remap_script(files, ng_name, parent_file, new_name=None, only_from=None):
     A file is skipped only when it already resolves the group from `parent_file`
     under the final name. Being linked is not enough: a link to the *old* home
     is exactly what the pass exists to repoint.
-
-    `only_from` restricts the pass to the files whose reference to the group
-    comes from that one file. Without it, a file holding its own copy of the
-    name, or linking it from somewhere else, is replaced by the link: fine when
-    the caller knows the group moved, wrong when the caller cannot tell whether
-    that datablock is the same group.
     """
     return (
         "import bpy, os, traceback\n"
@@ -301,9 +295,7 @@ def _remap_script(files, ng_name, parent_file, new_name=None, only_from=None):
         f"ng_name = {ng_name!r}\n"
         f"new_name = {new_name!r}\n"
         f"parent_file = {parent_file!r}\n"
-        f"only_from = {(str(only_from) if only_from else None)!r}\n"
         "want = os.path.normcase(bpy.path.abspath(parent_file))\n"
-        "want_from = os.path.normcase(bpy.path.abspath(only_from)) if only_from else None\n"
         "for f in files:\n"
         "    try:\n"
         "        bpy.ops.wm.open_mainfile(filepath=f)\n"
@@ -313,11 +305,6 @@ def _remap_script(files, ng_name, parent_file, new_name=None, only_from=None):
         "            print('[Skip]', f, ': no node group named', ng_name)\n"
         "            continue\n"
         "        here = existing.library\n"
-        "        if only_from:\n"
-        "            origin = here.filepath if here is not None else None\n"
-        "            if origin is None or os.path.normcase(bpy.path.abspath(origin)) != want_from:\n"
-        "                print('[Skip]', f, ': does not link', ng_name, 'from', only_from)\n"
-        "                continue\n"
         "        if new_name is None and here is not None:\n"
         "            if os.path.normcase(bpy.path.abspath(here.filepath)) == want:\n"
         "                print('[Skip]', f, ': already links from the right place')\n"
@@ -630,9 +617,7 @@ def referencing_files(ng_name: str, context=None, above_level=None) -> set[Path]
     return refs.get(ng_name, set()) | refs.get(UNREADABLE, set())
 
 
-def remap_in_followers(
-    parent_file, ng_name, previous_file=None, files=None, only_from=None
-):
+def remap_in_followers(parent_file, ng_name, previous_file=None, files=None):
     """Relink every other file that references the group to its new location.
 
     A moved group is followed by all of its users, wherever they live: the
@@ -645,9 +630,6 @@ def remap_in_followers(
 
     `previous_file` is where the group used to be stored. That file is skipped:
     the move itself already replaced its local copy with a link.
-
-    `only_from` is passed to the rewrite: it repoints the files whose reference
-    comes from that file and leaves the others alone.
     """
     current = Path(bpy.data.filepath).resolve() if bpy.data.filepath else None
     target = Path(str(parent_file)).resolve() if parent_file else None
@@ -664,9 +646,7 @@ def remap_in_followers(
 
     _run_in_parallel(
         files_with_ng,
-        lambda chunk: _remap_script(
-            chunk, ng_name, str(parent_file), only_from=only_from
-        ),
+        lambda chunk: _remap_script(chunk, ng_name, str(parent_file)),
     )
 
 

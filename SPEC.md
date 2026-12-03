@@ -139,7 +139,9 @@ per file:
   the run, while the source still stores the names. Only files that link a
   group **from** the converted file are rewritten: one that keeps its own copy
   of the name, or links it from a third file, is skipped and reported, because
-  that datablock is not known to be the group that moved.
+  that datablock is not known to be the group that moved. Each follower is
+  opened and saved **once**, whatever the number of groups it takes over — the
+  cost of the pass follows the number of files, never the number of groups.
 * No level is consulted. The level operators keep working on unconverted files
   until the last one has been migrated.
 

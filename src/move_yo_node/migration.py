@@ -213,6 +213,72 @@ def _migrate_script(source_path, lib_path) -> str:
     )
 
 
+def _relink_script(files, names_by_file, old_home, new_home) -> str:
+    """Script that repoints several files at the library, each file touched once.
+
+    A converted file can hold a hundred groups, and every file that used them
+    has to follow. Doing that one group at a time would reopen and rewrite each
+    follower once per group — the work grows with the product of the two counts,
+    which for a project of any size is minutes spent re-reading the same files.
+    So one pass per file: opened once, every group it links from the converted
+    file relinked, one library read, one save.
+
+    A group is repointed only when the file really links it *from* `old_home`.
+    A name the file does not have is nothing to do; a name it stores itself, or
+    links from a third file, is not known to be the group that moved, so it is
+    reported and left alone rather than replaced by the library's copy.
+    """
+    wanted = {
+        str(Path(str(f)).resolve()): list(names) for f, names in names_by_file.items()
+    }
+    return (
+        "import bpy, os, traceback\n"
+        f"files = {[str(f) for f in files]!r}\n"
+        f"wanted = {wanted!r}\n"
+        f"old_home = {str(old_home)!r}\n"
+        f"new_home = {str(new_home)!r}\n"
+        "want_old = os.path.normcase(bpy.path.abspath(old_home))\n"
+        "for f in files:\n"
+        "    try:\n"
+        "        bpy.ops.wm.open_mainfile(filepath=f)\n"
+        "        todo = []\n"
+        "        for name in wanted.get(f, []):\n"
+        "            existing = bpy.data.node_groups.get(name)\n"
+        "            if existing is None:\n"
+        "                continue\n"
+        "            here = existing.library\n"
+        "            origin = here.filepath if here is not None else None\n"
+        # Anything but a link to the converted file is a datablock this pass
+        # cannot identify: skip it instead of handing the file a different tree.
+        "            if origin is None or os.path.normcase(bpy.path.abspath(origin)) != want_old:\n"
+        "                print('[Skip]', f, name, ': it does not link it from', old_home)\n"
+        "                continue\n"
+        "            todo.append((name, existing))\n"
+        "        if not todo:\n"
+        "            continue\n"
+        # One read of the library for the whole file, same as one save.
+        "        wanted_names = [name for name, _ in todo]\n"
+        "        with bpy.data.libraries.load(new_home, link=True, relative=True) as (_, data_to):\n"
+        "            data_to.node_groups = list(wanted_names)\n"
+        "        linked = list(data_to.node_groups)\n"
+        "        missing = [n for n, ng in zip(wanted_names, linked) if ng is None]\n"
+        "        missing = missing or wanted_names[len(linked):]\n"
+        "        if missing:\n"
+        "            print('[ERROR]', f, ': could not link', missing, 'from', new_home)\n"
+        "            continue\n"
+        # The users move while both datablocks are alive: removing the old one
+        # first frees the tree under the nodes that point at it and loses them.
+        "        for (name, existing), replacement in zip(todo, linked):\n"
+        "            existing.user_remap(replacement)\n"
+        "        bpy.data.orphans_purge(do_recursive=True)\n"
+        "        bpy.ops.wm.save_mainfile(filepath=f)\n"
+        "        print('[Relinked]', f, ':', len(todo), 'node group(s)')\n"
+        "    except Exception as e:\n"
+        "        print('[ERROR]', f, ':', e)\n"
+        "        traceback.print_exc()\n"
+    )
+
+
 def migrate_file_to_lib(source_path, lib_path=None) -> bool:
     """Move every node group a file stores into the node library.
 
@@ -235,7 +301,9 @@ def migrate_file_to_lib(source_path, lib_path=None) -> bool:
     follower is only rewritten when it links the group from the source; one
     that keeps its own copy of the name, or links it from a third file, is
     reported and left alone, because that datablock is not known to be the
-    group that moved.
+    group that moved. Each follower is opened and saved once, however many
+    groups it takes over: a file converted with a hundred groups must not cost
+    a hundred reads of the same file.
     """
     # Imported here because __init__ imports this module before it defines them.
     from . import (
@@ -243,9 +311,9 @@ def migrate_file_to_lib(source_path, lib_path=None) -> bool:
         RESET,
         UNREADABLE,
         _file_index,
+        _run_in_parallel,
         _script_succeeded,
         group_references,
-        remap_in_followers,
     )
 
     source = Path(str(source_path)).resolve()
@@ -258,28 +326,27 @@ def migrate_file_to_lib(source_path, lib_path=None) -> bool:
         print(f"{RED}[Migrate] {source} does not exist{RESET}")
         return False
 
-    # Every group the source stores, and the files that reference each of them
+    # Every group the source stores, and which files reference each of them
     # through the source. A file the index could not read comes along: the
-    # rewrite skips it unless it links the group from the source anyway.
+    # rewrite leaves it alone unless it links the group from the source anyway.
     stored, _ = _file_index(source)
     candidates = group_references()
     unreadable = candidates.get(UNREADABLE, set())
-    followers = {}
+    names_by_file: dict[Path, list[str]] = {}
     for name in sorted(stored):
-        files = [
-            f
-            for f in candidates.get(name, set()) | unreadable
-            if f.resolve() not in (source, lib)
-        ]
-        if files:
-            followers[name] = files
+        for f in {g.resolve() for g in candidates.get(name, set()) | unreadable}:
+            if f not in (source, lib):
+                names_by_file.setdefault(f, []).append(name)
 
     if not _script_succeeded(_migrate_script(source, lib), MIGRATED):
         return False
 
-    for name, files in followers.items():
-        remap_in_followers(
-            lib, name, previous_file=source, files=files, only_from=source
+    if names_by_file:
+        _run_in_parallel(
+            list(names_by_file),
+            lambda chunk: _relink_script(
+                chunk, {f: names_by_file[f] for f in chunk}, source, lib
+            ),
         )
     return True
 
