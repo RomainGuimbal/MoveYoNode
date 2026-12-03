@@ -81,6 +81,12 @@ def _migrate_script(source_path, lib_path) -> str:
        vectors; a geometry socket holds nothing and an ID socket would point into
        the file being emptied, so neither is carried over. A value the copy cannot
        take stops the stage the same way a socket name it cannot find does.
+       A multi-input socket — Join Geometry and the like — orders its links by an
+       id each link carries, and a link made again lands at the end. The links
+       that survived the transfer keep their id, so a socket that kept one link
+       and had its neighbours rebuilt would come back reordered. The order is
+       recorded with the links, and a socket whose order no longer matches is
+       emptied and filled again in the recorded order.
     2. ``handover`` reopens the source, links every migrated name back, moves the
        users onto the link while the local copy is still alive, then drops the
        local copy and saves. The names are freed by renaming the local copies
@@ -172,6 +178,12 @@ def _migrate_script(source_path, lib_path) -> str:
         # are lost with the sockets they were typed on. They are recorded here
         # as well, keyed the way the links are, and put back once the child is.
         "    values = {}\n"
+        # A multi-input socket orders its links by an id each link carries, and
+        # a link made again lands at the end. The links that survive the
+        # transfer keep their id, so a socket that lost a link and kept another
+        # can come back with the two swapped. The order is recorded here, per
+        # socket, and put back once the links are all there again.
+        "    multi = {}\n"
         "    for name, ng in trees.items():\n"
         "        for node in ng.nodes:\n"
         "            tree = getattr(node, 'node_tree', None)\n"
@@ -180,6 +192,18 @@ def _migrate_script(source_path, lib_path) -> str:
         "                kept = socket_values(node)\n"
         "                if kept:\n"
         "                    values.setdefault(name, {})[node.name] = kept\n"
+        "            for sock in node.inputs:\n"
+        "                if not getattr(sock, 'is_multi_input', False):\n"
+        "                    continue\n"
+        "                into = sorted(\n"
+        "                    (l for l in ng.links if l.to_socket == sock),\n"
+        "                    key=lambda l: l.multi_input_sort_id,\n"
+        "                )\n"
+        "                if into:\n"
+        "                    multi[(name, node.name, sock.identifier)] = [\n"
+        "                        (l.from_node.name, l.from_socket.identifier)\n"
+        "                        for l in into\n"
+        "                    ]\n"
         "        for link in ng.links:\n"
         "            if link.to_node.type == 'VIEWER':\n"
         "                continue\n"
@@ -295,6 +319,44 @@ def _migrate_script(source_path, lib_path) -> str:
         "    if unwired:\n"
         "        for name, tail, head in unwired:\n"
         "            print('[ERROR]', name, ': cannot reconnect', tail, 'to', head)\n"
+        "        print('[ERROR] nothing was written: the run cannot rebuild those groups')\n"
+        "        return False\n"
+        # The id a link carries is read-only, so the order cannot be written onto
+        # a socket: it is emptied and filled again in the recorded order, which
+        # hands the links ids in that order. A socket whose order already matches
+        # is left alone, and one that no longer resolves stops the stage the way
+        # a link that cannot be made again does.
+        "    unordered = []\n"
+        "    for (name, node_name, identifier), wanted in multi.items():\n"
+        "        kept = canonical.get(name)\n"
+        "        head = kept.nodes.get(node_name) if kept is not None else None\n"
+        "        into = next((s for s in head.inputs if s.identifier == identifier), None) if head else None\n"
+        "        if into is None:\n"
+        "            unordered.append((name, node_name + '.' + identifier))\n"
+        "            continue\n"
+        "        now = sorted(\n"
+        "            (l for l in kept.links if l.to_socket == into),\n"
+        "            key=lambda l: l.multi_input_sort_id,\n"
+        "        )\n"
+        "        if [(l.from_node.name, l.from_socket.identifier) for l in now] == wanted:\n"
+        "            continue\n"
+        "        tails = []\n"
+        "        for from_node, from_socket in wanted:\n"
+        "            tail = kept.nodes.get(from_node)\n"
+        "            out = next((s for s in tail.outputs if s.identifier == from_socket), None) if tail else None\n"
+        "            if out is None:\n"
+        "                unordered.append((name, from_node + '.' + from_socket))\n"
+        "                break\n"
+        "            tails.append(out)\n"
+        "        if len(tails) < len(wanted):\n"
+        "            continue\n"
+        "        for link in [l for l in kept.links if l.to_socket == into]:\n"
+        "            kept.links.remove(link)\n"
+        "        for out in tails:\n"
+        "            kept.links.new(out, into)\n"
+        "    if unordered:\n"
+        "        for name, where in unordered:\n"
+        "            print('[ERROR]', name, ': cannot restore the order of the links into', where)\n"
         "        print('[ERROR] nothing was written: the run cannot rebuild those groups')\n"
         "        return False\n"
         "    for name, kept in canonical.items():\n"

@@ -20,6 +20,21 @@ from tests import MynTestCase, build_fixtures
 GROUPS = {"LeafGroup", "MidGroup", "TopGroup", "ShaderGroup"}
 
 
+def socket_order(tree, node_name: str) -> list[str]:
+    """Names of the nodes feeding a multi-input socket, in the order it shows.
+
+    A multi-input socket lays its links out by the id each one carries, so the
+    order is not the order the links appear in nor the order they were made.
+    """
+    into = tree.nodes[node_name].inputs[0]
+    links = sorted(
+        (link for link in tree.links if link.to_socket == into),
+        key=lambda link: link.multi_input_sort_id,
+    )
+    return [link.from_node.name for link in links]
+
+
+
 class MigrationTestCase(MynTestCase):
     """A scene file holding every kind of node group user, and no library yet."""
 
@@ -493,6 +508,134 @@ class TestViewerNode(MynTestCase):
             {("Group Input", "LeafGroupNode"), ("LeafGroupNode", "Group Output")},
             "the links around the group node were lost",
         )
+
+
+class TestMultiInputOrder(MynTestCase):
+    """A multi-input socket orders its links by an id each link carries.
+
+    The append keeps that id on the links that survive the transfer, and a link
+    made again lands at the end, so a socket that both kept and lost links used
+    to come back reordered. Join Geometry is where it shows: the group nodes on
+    it lose their child and are wired again, a plain node beside them does not.
+    """
+
+    build_levels = False
+
+    def setUp(self):
+        super().setUp()
+        self.lib = self.tmpdir / f"{self.prefix} NodeLib.blend"
+        self.scene = self.tmpdir / f"{self.prefix} Scene.blend"
+
+        # The library already holds the primitive, so every group node in the
+        # file reaches it through a link and loses its child on the way in.
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        leaf = bpy.data.node_groups.new("LeafGroup", "GeometryNodeTree")
+        leaf.interface.new_socket(
+            "Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"
+        )
+        leaf.interface.new_socket(
+            "Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry"
+        )
+        leaf.nodes.new("GeometryNodeSetPosition")
+        leaf.use_fake_user = True
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.lib))
+
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        with bpy.data.libraries.load(
+            str(self.lib), link=True, relative=True
+        ) as (_, data_to):
+            data_to.node_groups = ["LeafGroup"]
+        mid = bpy.data.node_groups.new("MidGroup", "GeometryNodeTree")
+        mid.interface.new_socket(
+            "Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"
+        )
+        mid.interface.new_socket(
+            "Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry"
+        )
+        mid.use_fake_user = True
+
+        join = mid.nodes.new("GeometryNodeJoinGeometry")
+        join.name = "Join"
+        ordered = mid.nodes.new("GeometryNodeJoinGeometry")
+        ordered.name = "Ordered"
+        ordered.location = (0, 400)
+        mover = mid.nodes.new("GeometryNodeTransform")
+        mover.name = "Mover"
+
+        leaves = {}
+        for name in ("LeafA", "LeafB", "LeafC"):
+            node = mid.nodes.new("GeometryNodeGroup")
+            node.node_tree = bpy.data.node_groups["LeafGroup"]
+            node.name = name
+            leaves[name] = node
+
+        # A plain link first, then group nodes around and after it: the socket
+        # keeps that one link and has the other three made again.
+        for tail in (leaves["LeafA"], mover, leaves["LeafB"], leaves["LeafC"]):
+            mid.links.new(tail.outputs[0], join.inputs[0])
+
+        # Group nodes alone, then two of them swapped: the order the socket
+        # shows is not the order the links were made in, and every link is
+        # rebuilt, so nothing but the recorded order can keep it.
+        into = ordered.inputs[0]
+        for name in ("LeafA", "LeafB", "LeafC"):
+            mid.links.new(leaves[name].outputs[0], into)
+        first, last = (
+            next(
+                link
+                for link in mid.links
+                if link.to_socket == into and link.from_node.name == name
+            )
+            for name in ("LeafA", "LeafC")
+        )
+        first.swap_multi_input_sort_id(last)
+
+        # An object drives the group, so it has a user to follow the link and
+        # the converted file still resolves it afterwards.
+        mesh = bpy.data.meshes.new("Quad")
+        mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+        driven = bpy.data.objects.new("Driven", mesh)
+        bpy.context.scene.collection.objects.link(driven)
+        driven.modifiers.new("Geometry Nodes", "NODES").node_group = mid
+
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.scene))
+
+    def migrate(self) -> None:
+        self.assertTrue(
+            migrate_file_to_lib(self.scene, self.lib), "the migration failed"
+        )
+
+    def test_a_plain_link_beside_rebuilt_ones_keeps_its_place(self):
+        """The surviving link keeps its id, the made-again ones used to follow it."""
+        self.migrate()
+        bpy.ops.wm.open_mainfile(filepath=str(self.lib))
+
+        self.assertEqual(
+            socket_order(bpy.data.node_groups["MidGroup"], "Join"),
+            ["LeafA", "Mover", "LeafB", "LeafC"],
+            "the socket came back reordered",
+        )
+
+    def test_a_socket_of_rebuilt_links_keeps_its_order(self):
+        self.migrate()
+        bpy.ops.wm.open_mainfile(filepath=str(self.lib))
+
+        self.assertEqual(
+            socket_order(bpy.data.node_groups["MidGroup"], "Ordered"),
+            ["LeafC", "LeafB", "LeafA"],
+            "the socket came back in the order the links were made",
+        )
+
+    def test_the_converted_file_keeps_the_order(self):
+        """The handover only moves the users onto the link, so the order stays."""
+        self.migrate()
+        bpy.ops.wm.open_mainfile(filepath=str(self.scene))
+
+        mid = bpy.data.node_groups["MidGroup"]
+        self.assertEqual(
+            socket_order(mid, "Join"), ["LeafA", "Mover", "LeafB", "LeafC"]
+        )
+        self.assertEqual(socket_order(mid, "Ordered"), ["LeafC", "LeafB", "LeafA"])
 
 
 class TestAdoption(MigrationTestCase):

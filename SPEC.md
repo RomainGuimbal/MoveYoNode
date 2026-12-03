@@ -162,6 +162,20 @@ per file:
   cannot take stops the run the same way a missing socket does. The other paths
   that re-point a group — the append, `user_remap` in either stage, and the
   follower pass — carry the datablock whole and keep its values.
+* A **multi-input** socket keeps the order it displays. A socket like Join
+  Geometry's stacks its links in the order of `NodeLink.multi_input_sort_id`,
+  and `links.new()` hands a new link the current link count while the links that
+  survived the transfer keep the id they had — so the noodles made again after
+  a restored child land after every survivor, and the stack comes back
+  rearranged. The source records, per multi-input socket holding links, the tail
+  node and socket identifier in sort order; the copies compare that order with
+  the one they arrived with and, when the two differ, empty the socket and make
+  its links again in the recorded order. Emptying is what makes it work:
+  `multi_input_sort_id` is read-only, and only `NodeLink.swap_multi_input_sort_id`
+  exchanges two of them, which cannot express an arbitrary permutation without
+  shuffling and reading back. A socket whose order already matches is left
+  alone, so nothing is churned, and one that cannot be filled the same way stops
+  the run before the library is written.
 * The files that used those groups *through* the converted file are repointed
   at the library once both stages have succeeded. The list is gathered before
   the run, while the source still stores the names. Only files that link a
