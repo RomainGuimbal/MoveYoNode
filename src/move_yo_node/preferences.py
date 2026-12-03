@@ -22,6 +22,9 @@ ADDON_ID = __package__ or "move_yo_node"
 DEFAULT_FILE_PREFIX = "SP"
 DEFAULT_FILE_SUFFIX = "Level"
 
+# The single node library that replaces the level files: "<prefix> NodeLib.blend"
+LIB_FILE_WORD = "NodeLib"
+
 
 @dataclass
 class Settings:
@@ -131,6 +134,18 @@ def level_file_path(level: int, context=None):
 def level_file_glob(context=None) -> str:
     """Glob pattern matching every level file in the project directory."""
     return f"{file_prefix(context)} {file_suffix(context)} *.blend"
+
+
+def lib_file_path(context=None):
+    """Path of the single node library file.
+
+    The library replaces the level files once a project has been converted: it
+    stores every node group, and every other .blend links the groups it uses
+    from it. Its name follows the prefix preference, so a project keeps one
+    naming rule; the level word does not apply, which is also what keeps
+    ``find_level_from_path`` from mistaking it for a level file.
+    """
+    return project_directory(context) / f"{file_prefix(context)} {LIB_FILE_WORD}.blend"
 
 
 classes = [MYN_AddonPreferences]

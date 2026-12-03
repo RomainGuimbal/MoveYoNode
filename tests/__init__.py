@@ -57,13 +57,21 @@ class MynTestCase(unittest.TestCase):
     prefix = "SP"
     suffix = "Level"
 
+    #: Whether ``setUp`` builds the four-level hierarchy. Tests about the
+    #: single-library transition build their own files instead.
+    build_levels = True
+
     def setUp(self):
         ensure_registered()
         self.tmpdir = Path(tempfile.mkdtemp(prefix="myn_test_"))
         self.addCleanup(shutil.rmtree, self.tmpdir, True)
 
-        self.fixtures = build_fixtures.build(self.tmpdir, self.prefix, self.suffix)
-        self.paths = self.fixtures["paths"]
+        if self.build_levels:
+            self.fixtures = build_fixtures.build(self.tmpdir, self.prefix, self.suffix)
+            self.paths = self.fixtures["paths"]
+        else:
+            self.fixtures = None
+            self.paths = {}
 
         cfg = preferences.settings()
         self._saved = {

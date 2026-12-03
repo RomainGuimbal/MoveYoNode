@@ -80,6 +80,84 @@ def build(outdir: Path, prefix: str = "SP", suffix: str = "Level") -> dict:
     return {"paths": paths, "outdir": outdir}
 
 
+def build_transition(outdir: Path, prefix: str = "SP", suffix: str = "Level") -> dict:
+    """Build the pair of files the single-library transition starts from.
+
+    ``<prefix> Scene.blend`` stores three geometry groups that use each other in
+    a chain, a shader group used by a material, one object driven by the top
+    geometry group and one plain object. ``<prefix> NodeLib.blend`` does not
+    exist yet: creating it is what the transition does.
+    """
+    outdir.mkdir(parents=True, exist_ok=True)
+    scene = outdir / f"{prefix} Scene.blend"
+    lib = outdir / f"{prefix} NodeLib.blend"
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+
+    # A chain, so the groups have to reach the library in dependency order.
+    leaf = _new_group("LeafGroup")
+    mid = _new_group("MidGroup")
+    _add_group_node(mid, leaf, "LeafGroupNode")
+    top = _new_group("TopGroup")
+    _add_group_node(top, mid, "MidGroupNode")
+
+    # A shader group, so the transition is not geometry-only.
+    shader = bpy.data.node_groups.new("ShaderGroup", "ShaderNodeTree")
+    shader.interface.new_socket("Color", in_out="OUTPUT", socket_type="NodeSocketColor")
+    material = bpy.data.materials.new("Shader")
+    material.node_tree.nodes.new("ShaderNodeGroup").node_tree = shader
+    material.node_tree.nodes.new("ShaderNodeOutputMaterial")
+
+    # Users of the groups that live outside the node editor.
+    mesh = bpy.data.meshes.new("Quad")
+    mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+    driven = bpy.data.objects.new("Driven", mesh)
+    bpy.context.scene.collection.objects.link(driven)
+    driven.modifiers.new("Geometry Nodes", "NODES").node_group = top
+    # An unsaved material takes its node group with it, so the mesh has to use it.
+    mesh.materials.append(material)
+    plain = bpy.data.objects.new("Plain", None)
+    bpy.context.scene.collection.objects.link(plain)
+
+    _save(scene)
+    return {"scene": scene, "lib": lib, "outdir": outdir}
+
+
+def build_follower(scene: Path, prefix: str = "SP") -> dict:
+    """Build the file that uses the groups of the scene file, through it.
+
+    ``<prefix> Follower.blend`` links TopGroup and ShaderGroup *from the scene*
+    and uses them: an object driven by the linked TopGroup and a material whose
+    group node is the linked ShaderGroup. Converting the scene moves both groups
+    into the library, so this file is the one that has to be repointed — its
+    links would otherwise keep pointing at a file that no longer stores them.
+
+    The scene is reopened before returning, because the migration never rewrites
+    the file the session has open (that one it converts itself). Leaving the
+    follower open would hide the very case the tests are about.
+    """
+    follower = scene.parent / f"{prefix} Follower.blend"
+
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    top, shader = _link(scene, ["TopGroup", "ShaderGroup"])
+
+    mesh = bpy.data.meshes.new("FollowerQuad")
+    mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+    driven = bpy.data.objects.new("FollowerDriven", mesh)
+    bpy.context.scene.collection.objects.link(driven)
+    driven.modifiers.new("Geometry Nodes", "NODES").node_group = top
+
+    # An unsaved material takes its node group with it, so the mesh has to use it.
+    material = bpy.data.materials.new("FollowerShader")
+    material.node_tree.nodes.new("ShaderNodeGroup").node_tree = shader
+    material.node_tree.nodes.new("ShaderNodeOutputMaterial")
+    mesh.materials.append(material)
+
+    _save(follower)
+    bpy.ops.wm.open_mainfile(filepath=str(scene))
+    return {"scene": scene, "follower": follower, "outdir": scene.parent}
+
+
 def main():
     argv = sys.argv
     args = argv[argv.index("--") + 1 :] if "--" in argv else []

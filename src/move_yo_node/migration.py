@@ -1,0 +1,356 @@
+"""Transition from the level hierarchy to a single node library file.
+
+The level system asked the user to keep every group at the right height in a
+stack of level files. The project is moving to one library file instead: it
+stores every node group, and every other .blend links the groups it uses from
+there. This module holds the one-way step that takes a file there — every group
+it stores locally moves into the library, and the file is left linking them.
+
+Nothing here reads a level or a level file name. When the last file has been
+converted, the level machinery in ``__init__`` has no user left.
+"""
+
+from pathlib import Path
+
+import bpy
+
+from . import preferences
+
+# Marker the background script prints once the two stages are done. Its absence
+# is a failure: a generated script that raises never reaches the marker, and
+# Blender exits 0 for that on its own.
+MIGRATED = "[migrated] True"
+
+
+def lib_file_path(context=None) -> Path:
+    """The library every converted file links its node groups from."""
+    return preferences.lib_file_path(context)
+
+
+def _migrate_script(source_path, lib_path) -> str:
+    """Script that empties a file of its node groups and links them from the library.
+
+    Two stages, in this order, and the order is what protects the data:
+
+    1. ``store`` opens the source to learn which groups it keeps locally and how
+       they use each other, then opens (or creates) the library and appends
+       them. The append goes layer by layer, leaves first: a group whose
+       dependencies are already in the library reuses them, where one flat
+       append can copy a dependency a second time under a suffixed name. Any
+       copy that appears anyway is remapped onto the one the append returned for
+       the requested name, so the library ends up storing each group once.
+       Nothing is written when the library already uses one of the names: two
+       datablocks with one name is what a single library cannot hold, and the
+       library copy is not known to be the same group. One name is not a clash:
+       a group the library links from the file being converted is the same
+       group, so the local copy replaces that link instead.
+    2. ``handover`` reopens the source, links every migrated name back, moves the
+       users onto the link while the local copy is still alive, then drops the
+       local copy and saves. The names are freed by renaming the local copies
+       before the link is created: a name still taken makes Blender suffix the
+       linked datablock, and the file is supposed to keep the names it had.
+
+    Both stages share one process because a Blender startup is a real cost, and
+    it is the order of the saves that matters, not the process boundary: the
+    library is written first, so a failure in the second stage leaves the groups
+    stored in both files instead of losing the only copy. Each stage saves once,
+    at its end, so a stage that raises has written nothing.
+
+    Repointing the files that used to link the source is left to the caller,
+    once both stages have succeeded: nothing has to follow a group that did not
+    move.
+    """
+    return (
+        "import bpy, os, re, traceback\n"
+        f"source = {str(source_path)!r}\n"
+        f"lib = {str(lib_path)!r}\n"
+        "moved = []\n"
+        "def local_trees():\n"
+        "    return {ng.name: ng for ng in bpy.data.node_groups if ng.library is None}\n"
+        "def local_deps(ng, names):\n"
+        "    deps = set()\n"
+        "    for node in ng.nodes:\n"
+        "        tree = getattr(node, 'node_tree', None)\n"
+        "        if tree is not None and tree.library is None and tree.name in names:\n"
+        "            deps.add(tree.name)\n"
+        "    return deps\n"
+        "def layers(names, deps):\n"
+        # Blender refuses a group that uses itself, so the dependencies between
+        # local groups always order; a cycle would mean the file is corrupt.
+        "    remaining = {n: set(deps[n]) & set(names) for n in names}\n"
+        "    out = []\n"
+        "    while remaining:\n"
+        "        ready = sorted(n for n, d in remaining.items() if not d)\n"
+        "        if not ready:\n"
+        "            raise RuntimeError('node groups use each other: %s' % sorted(remaining))\n"
+        "        out.append(ready)\n"
+        "        for n in ready:\n"
+        "            del remaining[n]\n"
+        "        for d in remaining.values():\n"
+        "            d.difference_update(ready)\n"
+        "    return out\n"
+        "def store():\n"
+        "    global moved\n"
+        "    bpy.ops.wm.open_mainfile(filepath=source)\n"
+        "    trees = local_trees()\n"
+        "    if not trees:\n"
+        "        print('[Nothing]', source, 'stores no local node group')\n"
+        "        return True\n"
+        "    names = sorted(trees)\n"
+        "    deps = {name: local_deps(ng, trees) for name, ng in trees.items()}\n"
+        "    if os.path.isfile(lib):\n"
+        "        bpy.ops.wm.open_mainfile(filepath=lib)\n"
+        "    else:\n"
+        "        bpy.ops.wm.read_factory_settings(use_empty=True)\n"
+        "    taken = {ng.name: ng for ng in bpy.data.node_groups}\n"
+        # A group the library links from the file being converted is the same
+        # group: the library is about to store it itself, so the link into that
+        # file is what the append replaces. Any other name in the way is a real
+        # clash and stops the run before it writes anything.
+        "    here = os.path.normcase(os.path.normpath(source))\n"
+        "    adopted = {}\n"
+        "    for name, ng in taken.items():\n"
+        "        if name not in names or ng.library is None:\n"
+        "            continue\n"
+        "        linked_from = os.path.normcase(\n"
+        "            os.path.normpath(bpy.path.abspath(ng.library.filepath))\n"
+        "        )\n"
+        "        if linked_from == here:\n"
+        "            adopted[name] = ng\n"
+        "    clash = [n for n in names if n in taken and n not in adopted]\n"
+        "    adopted_libs = {ng.library for ng in adopted.values()}\n"
+        "    if clash:\n"
+        "        print('[ERROR]', lib, 'already uses', clash)\n"
+        "        print('[ERROR] nothing was written: rename them, then run again')\n"
+        "        return False\n"
+        "    order = [n for layer in layers(names, deps) for n in layer]\n"
+        "    appended = []\n"
+        "    for layer in layers(names, deps):\n"
+        # The list handed to data_to is filled in place with the datablocks, so
+        # it is a copy: the names have to stay names.
+        "        wanted = list(layer)\n"
+        "        with bpy.data.libraries.load(source, link=False, relative=True) as (_, data_to):\n"
+        "            data_to.node_groups = wanted\n"
+        "        got = list(data_to.node_groups)\n"
+        "        missing = [n for n, ng in zip(wanted, got) if ng is None] or wanted[len(got):]\n"
+        "        if missing:\n"
+        "            print('[ERROR] could not append', missing, 'from', source)\n"
+        "            return False\n"
+        "        appended.extend(got)\n"
+        "    moved = order\n"
+        "    canonical = dict(zip(order, appended))\n"
+        "    for name, kept in canonical.items():\n"
+        # The link the library had into the converted file is replaced by the
+        # copy, so the users inside the library follow too.
+        "        stale = adopted.get(name)\n"
+        "        if stale is not None:\n"
+        "            stale.user_remap(kept)\n"
+        "            bpy.data.node_groups.remove(stale)\n"
+        # A dependency the append copied instead of reusing arrives under a
+        # suffixed name: that is a second home for one group, so the copy the
+        # append returned for the name it was asked for absorbs it. Names the
+        # library already used are left alone: those datablocks are not ours.
+        "        pattern = re.compile(r'^' + re.escape(name) + r'(\\.\\d+)?$')\n"
+        "        for stray in list(bpy.data.node_groups):\n"
+        "            if stray is kept or stray.library is not None:\n"
+        "                continue\n"
+        "            if stray.name in taken or not pattern.match(stray.name):\n"
+        "                continue\n"
+        "            stray.user_remap(kept)\n"
+        "            bpy.data.node_groups.remove(stray)\n"
+        "        kept.name = name\n"
+        "        kept.use_fake_user = True\n"
+        # The link into the converted file is gone once its last user moved;
+        # the Library datablock would stay behind and make the library look
+        # like it still depends on that file.
+        "    for library in adopted_libs:\n"
+        "        if not library.users:\n"
+        "            bpy.data.libraries.remove(library)\n"
+        "    bpy.data.orphans_purge(do_recursive=True)\n"
+        "    bpy.ops.wm.save_as_mainfile(filepath=lib, check_existing=False)\n"
+        "    print('[Stored]', len(canonical), 'node group(s) into', lib)\n"
+        "    return True\n"
+        "def handover():\n"
+        "    bpy.ops.wm.open_mainfile(filepath=source)\n"
+        "    here = [ng for ng in bpy.data.node_groups if ng.library is None and ng.name in moved]\n"
+        "    if not here:\n"
+        "        print('[Nothing]', source, 'stores none of the migrated groups')\n"
+        "        return True\n"
+        "    pairs = []\n"
+        "    for ng in here:\n"
+        "        pairs.append((ng, ng.name))\n"
+        "        ng.name = ng.name + '.myn_moved'\n"
+        "    wanted = [name for _, name in pairs]\n"
+        # Same trap as the append: data_to fills the list it is given in place.
+        "    with bpy.data.libraries.load(lib, link=True, relative=True) as (_, data_to):\n"
+        "        data_to.node_groups = list(wanted)\n"
+        "    loaded = list(data_to.node_groups)\n"
+        "    missing = [n for n, ng in zip(wanted, loaded) if ng is None] or wanted[len(loaded):]\n"
+        "    if missing:\n"
+        "        print('[ERROR] could not link', missing, 'from', lib)\n"
+        "        return False\n"
+        "    linked = dict(zip(wanted, loaded))\n"
+        # The users move while both datablocks are alive. Removing first frees
+        # the tree under the group nodes that point at it and loses them.
+        "    for ng, name in pairs:\n"
+        "        ng.user_remap(linked[name])\n"
+        "    for ng, name in pairs:\n"
+        "        ng.use_fake_user = False\n"
+        "        bpy.data.node_groups.remove(ng)\n"
+        "    bpy.data.orphans_purge(do_recursive=True)\n"
+        "    bpy.ops.wm.save_mainfile(filepath=source)\n"
+        "    print('[Moved]', len(pairs), 'node group(s) out of', source)\n"
+        "    return True\n"
+        "try:\n"
+        "    print('[migrated]', bool(store() and handover()))\n"
+        "except Exception as e:\n"
+        "    print('[ERROR] migration failed: %s' % e)\n"
+        # The runner only relays the lines it can recognise, so the traceback is
+        # marked like the rest: the operator sends the user to the console.
+        "    for line in traceback.format_exc().splitlines():\n"
+        "        print('[ERROR]', line)\n"
+        "    print('[migrated] False')\n"
+    )
+
+
+def migrate_file_to_lib(source_path, lib_path=None) -> bool:
+    """Move every node group a file stores into the node library.
+
+    The file keeps its objects, scenes and everything else it held; only its
+    node groups leave, and it links them back from the library, so the group
+    nodes, modifiers and materials that used them still resolve.
+
+    A file that stores no node group is a no-op, which is also the state a
+    converted file is in: running the operator twice on the same file does
+    nothing the second time. A name the library already uses is refused before
+    anything is written, because the library copy is not known to be the same
+    group and a single library cannot hold two. A group the library links from
+    the file being converted is the one exception: the local copy is that same
+    group, so it replaces the link, and files can be converted in any order.
+
+    Converting one file changes where the groups live for every file that was
+    linking them *from* it, so those files are repointed too. The list is
+    gathered before the migration runs, while the source still stores the
+    groups: afterwards a link into it no longer says which groups it held. A
+    follower is only rewritten when it links the group from the source; one
+    that keeps its own copy of the name, or links it from a third file, is
+    reported and left alone, because that datablock is not known to be the
+    group that moved.
+    """
+    # Imported here because __init__ imports this module before it defines them.
+    from . import (
+        RED,
+        RESET,
+        UNREADABLE,
+        _file_index,
+        _script_succeeded,
+        group_references,
+        remap_in_followers,
+    )
+
+    source = Path(str(source_path)).resolve()
+    lib = Path(str(lib_path)).resolve() if lib_path else lib_file_path().resolve()
+
+    if source == lib:
+        print(f"{RED}[Migrate] {source.name} is the node library itself{RESET}")
+        return False
+    if not source.is_file():
+        print(f"{RED}[Migrate] {source} does not exist{RESET}")
+        return False
+
+    # Every group the source stores, and the files that reference each of them
+    # through the source. A file the index could not read comes along: the
+    # rewrite skips it unless it links the group from the source anyway.
+    stored, _ = _file_index(source)
+    candidates = group_references()
+    unreadable = candidates.get(UNREADABLE, set())
+    followers = {}
+    for name in sorted(stored):
+        files = [
+            f
+            for f in candidates.get(name, set()) | unreadable
+            if f.resolve() not in (source, lib)
+        ]
+        if files:
+            followers[name] = files
+
+    if not _script_succeeded(_migrate_script(source, lib), MIGRATED):
+        return False
+
+    for name, files in followers.items():
+        remap_in_followers(
+            lib, name, previous_file=source, files=files, only_from=source
+        )
+    return True
+
+
+# ─────────────────────────── OPERATOR ────────────────────────────────────── #
+
+
+class MYN_OT_migrate_file_to_lib(bpy.types.Operator):
+    bl_idname = "node.myn_migrate_file_to_lib"
+    bl_label = "MYN - Migrate File to Node Lib"
+    bl_description = (
+        "Move every node group this file stores into the node library file and "
+        "link them back from there"
+    )
+    bl_options = {"REGISTER"}
+
+    # Filled by invoke so the dialog can say what it is about to do. Plain
+    # attributes: nothing here belongs in a .blend or in the undo stack.
+    count = 0
+    target = ""
+
+    @classmethod
+    def poll(cls, context):
+        return bool(bpy.data.filepath)
+
+    def invoke(self, context, event):
+        self.count = len([ng for ng in bpy.data.node_groups if ng.library is None])
+        self.target = lib_file_path(context).name
+        if not self.count:
+            self.report({"INFO"}, "This file stores no local node group")
+            return {"CANCELLED"}
+        return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.label(text=f"{self.count} local node group(s) move to:")
+        col.label(text=self.target)
+        col.label(text="This file links them back from there.")
+
+    def execute(self, context):
+        from . import _set_cursor
+
+        source = Path(bpy.data.filepath).resolve()
+        lib = lib_file_path(context).resolve()
+
+        # The script rewrites the open file from another process: flush this
+        # session's work before it runs, and reload the result afterwards,
+        # because the datablocks in memory are the ones it just replaced.
+        _set_cursor("WAIT")
+        try:
+            bpy.ops.wm.save_mainfile()
+            ok = migrate_file_to_lib(source, lib)
+        finally:
+            _set_cursor("DEFAULT")
+        bpy.ops.wm.open_mainfile(filepath=str(source))
+
+        if ok:
+            self.report({"INFO"}, f"Node groups moved to {lib.name}")
+        else:
+            self.report({"ERROR"}, "Migration failed, see the console")
+        return {"FINISHED"}
+
+
+classes = [MYN_OT_migrate_file_to_lib]
+
+
+def register():
+    for c in classes:
+        bpy.utils.register_class(c)
+
+
+def unregister():
+    for c in classes[::-1]:
+        bpy.utils.unregister_class(c)
