@@ -28,15 +28,39 @@ def decode(value):
     return str(value)
 
 
+def strip_id_code(name):
+    """Drop the two-letter ID code Blender prefixes to every datablock name."""
+    if name and name.startswith("NT"):
+        return name[2:]
+    return name
+
+
 def local_node_group_name(block):
     """Name of a local bNodeTree / NT block, without the 'NT' ID code prefix."""
     raw = safe_get(block, b"id_name")
     if not raw:
         raw = safe_get(block, (b"id", b"name"))
-    name = decode(raw)
-    if name and name.startswith("NT"):
-        return name[2:]
-    return name
+    return strip_id_code(decode(raw))
+
+
+def library_filepath(parent, name):
+    """
+    Absolute path of a library reference, resolved against the linking file.
+
+    Blender writes the path either relative to the .blend ("//SP Level 0.blend")
+    or absolute; the relative form is what keeps a project folder working after
+    it is moved, so both have to be honoured.
+    """
+    try:
+        if name.startswith("//"):
+            return str((Path(parent) / name[2:]).resolve())
+
+        p = Path(name)
+        if not p.is_absolute():
+            p = (Path(parent) / p).resolve()
+        return str(p)
+    except Exception:
+        return name
 
 
 def library_path(block):
@@ -54,16 +78,7 @@ def library_path(block):
     if not lib_name:
         return "<library block without filepath>"
 
-    try:
-        if lib_name.startswith("//"):
-            return str((block.bfile.filepath.parent / lib_name[2:]).resolve())
-
-        p = Path(lib_name)
-        if not p.is_absolute():
-            p = (block.bfile.filepath.parent / p).resolve()
-        return str(p)
-    except Exception:
-        return lib_name
+    return library_filepath(block.bfile.filepath.parent, lib_name)
 
 
 def node_groups_in_blend(bfile):
@@ -113,14 +128,5 @@ def libraries_in_blend(bfile):
         name = decode(safe_get(block, b"name"))
         if not name:
             continue
-        try:
-            if name.startswith("//"):
-                paths.append(str((bfile.filepath.parent / name[2:]).resolve()))
-            else:
-                p = Path(name)
-                if not p.is_absolute():
-                    p = (bfile.filepath.parent / p).resolve()
-                paths.append(str(p))
-        except Exception:
-            paths.append(name)
+        paths.append(library_filepath(bfile.filepath.parent, name))
     return paths

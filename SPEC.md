@@ -123,11 +123,31 @@ operators in section 3 obey section 2.
 |---|---|---|
 | Level math | `find_level_from_path`, `dependency_level`, `node_group_level`, `get_level_from_ng`, `resolve_library_path` | Number in a file name; the level of one dependency, raising `ValueError` when it has none; required level of a group; current level of a group; the file a group is stored in, `None` when that is the session file |
 | Discovery | `level_files`, `all_blend_files` | Level files sorted by level; the `.blend` set to scan |
-| Reference index | `group_references`, `referencing_files`, `file_contains_node_group`, `_file_index` | One BAT pass over the folder giving `group name -> files`, plus an `UNREADABLE` key. Each file's contribution is cached on its `(mtime, size)`, so only files that changed are read again |
-| File inspection | `bat_utils`: `local_node_group_name`, `library_path`, `node_groups_in_blend`, `libraries_in_blend` | Reads `NT`/`LI` blocks; `library_path` must read `(b"id", b"lib")` because `bNodeTree` has no top-level `lib` |
+| Reading a file | `fast_scan.read_summary` | Streams one `.blend` and returns the `NT` names it stores plus the `LI` paths it links, with no temporary copy. `None` means "read this one with BAT": unknown magic, truncated file, unrecognised DNA, missing decompressor. A file it cannot read is never reported as empty |
+| Reference index | `group_references`, `referencing_files`, `candidate_files`, `_file_index`, `_load_index`, `_save_index` | One pass over the folder giving `group name -> files`, plus an `UNREADABLE` key. Each file's contribution is cached on its `(mtime, size)`, so only files that changed are read again; the cache is also written to the temp folder, so a new session does not start over. `candidate_files` drops the files that cannot link the group at all |
+| File inspection (BAT) | `bat_utils`: `strip_id_code`, `local_node_group_name`, `library_filepath`, `node_groups_in_blend`, `libraries_in_blend` | Reads `NT`/`LI` blocks; the directory entry is stored with a two-letter code, so a name must be stripped before comparing; `library_filepath` must read `(b"id", b"lib")` because `bNodeTree` has no top-level `lib` |
 | Settings indirection | `preferences.settings()` -> `Settings` | Dataclass mirroring the registered `AddonPreferences`, and the source of truth when the add-on is not enabled; RNA structs cannot be instantiated outside the registry |
 | Background rewriting | `_blender_command`, `_run_blender_script`, `_move_group_script`, `_rename_group_script`, `_remap_script`, `_run_in_parallel`, `_script_succeeded` | Generated scripts, one per rewrite task, split across worker processes: one per core up to eight, chunks balanced by file size |
 | Analysis / GUI split | `find_users` (pure), `open_pinned_windows` (GUI only) | Keeps the socket analysis usable in `--background` |
+
+Reading a project is the part of a move that the user waits for, and BAT is
+the wrong tool for it: it decompresses each file into a temporary copy before
+it can read anything, so indexing a few hundred megabytes writes them back out.
+`fast_scan` streams the file instead and keeps only the `NT` and `LI` payloads,
+decoding the names through the DNA layout it caches per build. BAT stays as the
+fallback, so the two agree by construction and a file the fast path does not
+understand is read the slow way rather than reported as storing nothing.
+
+The index in front of it has three layers of reuse. Reading a file is
+cached on its `(mtime, size)`, so the second operation of a session pays for
+almost nothing. The cache is written to the temp folder, keyed on a hash of the
+project folder, so a new session does not start by reading everything again; an
+entry is taken over only when its `(mtime, size)` still match, and any anomaly
+in the saved file drops the whole index, because rebuilding it costs one scan
+while trusting a broken one costs correctness. Files are read on a thread pool
+— decompression releases the interpreter — and `candidate_files` skips the files
+that cannot link the group at all: a file below the group's own level is not
+read, while a file whose name carries no level is always kept.
 
 Every link is created with `relative=True`, so a project folder can be moved
 without breaking anything.
@@ -170,6 +190,7 @@ outcome. The link-back step exists for the files that do have users.
 ```
 src/move_yo_node/__init__.py       level logic, operators, subprocess scripts, reference index
 src/move_yo_node/preferences.py    Settings dataclass + AddonPreferences
+src/move_yo_node/fast_scan.py     streaming .blend reader behind the reference index
 src/move_yo_node/bat_utils.py      thin wrappers over blender_asset_tracer
 src/move_yo_node/node_report.py    per-file report and its operator
 src/move_yo_node/wheels/           bundled BAT wheel, declared by blender_manifest.toml
@@ -211,7 +232,11 @@ This document asserts nothing about the current pass rate. Run the suite.
 3. **The user's other Blender sessions are not consulted.** Blender does not
    lock `.blend` files. Saving from a session opened before a move overwrites
    the rewritten file with the pre-move links.
-4. **A group that leaves a file it never used leaves nothing behind.** In a
+4. **The index trusts `(mtime, size)`.** An edit that leaves a file's size and
+   modification time unchanged — an in-place byte patch with the timestamp
+   restored — is not noticed, and the cached links are used. Importing a
+   `.blend` normally changes both.
+5. **A group that leaves a file it never used leaves nothing behind.** In a
    well-formed project a home never uses its own group, so a move out of it
    removes every trace — if that file held nothing else, it stays as an empty
    level file.

@@ -6,6 +6,8 @@ and relink every file that used it.
 """
 
 import glob
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -15,7 +17,7 @@ from pathlib import Path
 
 import bpy
 
-from . import bat_utils, node_report, preferences
+from . import bat_utils, fast_scan, node_report, preferences
 
 # ─────────────────────────── ANSI COLORS ─────────────────────────────────── #
 RED = "\033[91m"
@@ -370,10 +372,18 @@ def all_blend_files(context=None) -> list[Path]:
 UNREADABLE = "\0unreadable"
 
 # What one file contributes to the reference index, kept between calls: reading
-# a .blend with BAT is the slowest part of an operation, and the answer only
-# changes when the file does. Keyed on the file's stat, so a rewrite — by this
-# add-on or by the user — invalidates that one entry and nothing else.
+# a .blend is the slowest part of an operation, and the answer only changes when
+# the file does. Keyed on the file's stat, so a rewrite — by this add-on or by
+# the user — invalidates that one entry and nothing else.
 _index_cache: dict[Path, tuple[tuple[int, int], set[str], set[Path]]] = {}
+
+# The same index, written to the temp folder so a new session does not start by
+# reading the whole project again. ``_index_folder`` records which project the
+# cache in memory describes, and ``_index_dirty`` whether it grew since the last
+# save.
+_INDEX_VERSION = 1
+_index_folder: Path | None = None
+_index_dirty = False
 
 
 def _bat_open_cached():
@@ -385,29 +395,153 @@ def _bat_open_cached():
     return open_cached
 
 
-def _file_index(path, open_cached):
-    """The groups a .blend stores and the libraries it links, both from BAT.
+def _index_path(directory: Path) -> Path:
+    """File holding one project's index between sessions.
+
+    Named after a hash of the folder, so two projects never share an index and
+    the temp folder stays readable.
+    """
+    digest = hashlib.sha256(str(directory).casefold().encode("utf-8")).hexdigest()
+    return Path(tempfile.gettempdir()) / "move_yo_node" / f"index-{digest[:16]}.json"
+
+
+def _load_index(directory: Path) -> None:
+    """Seed the cache from the index a previous session left behind.
+
+    An entry is taken over only when the file's ``(mtime, size)`` still match
+    what was recorded, so a file edited outside this session is read again.
+    Anything unexpected — another version, a truncated write, a project that
+    moved — drops the whole index: rebuilding it costs one scan, while trusting
+    a broken one would cost correctness.
+    """
+    try:
+        saved = json.loads(_index_path(directory).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(saved, dict) or saved.get("version") != _INDEX_VERSION:
+        return
+    if saved.get("folder") != str(directory):
+        return
+    files = saved.get("files")
+    if not isinstance(files, dict):
+        return
+
+    for name, entry in files.items():
+        try:
+            mtime, size, stored, linked = entry
+            stat = (directory / name).stat()
+        except (OSError, TypeError, ValueError):
+            continue
+        if (stat.st_mtime_ns, stat.st_size) != (mtime, size):
+            continue
+        _index_cache[directory / name] = (
+            (mtime, size),
+            set(stored),
+            {Path(path) for path in linked},
+        )
+
+
+def _save_index(directory: Path) -> None:
+    """Write the cache back, dropping every entry that no longer describes disk.
+
+    Saving is not part of any operation's result: a cache that cannot be
+    written just means the next session reads the project again.
+    """
+    files = {}
+    for path in list(_index_cache):
+        if path.parent != directory:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            del _index_cache[path]
+            continue
+        key, stored, linked = _index_cache[path]
+        if (stat.st_mtime_ns, stat.st_size) != key:
+            del _index_cache[path]
+            continue
+        files[path.name] = [
+            key[0],
+            key[1],
+            sorted(stored),
+            sorted(str(path) for path in linked),
+        ]
+
+    payload = json.dumps(
+        {"version": _INDEX_VERSION, "folder": str(directory), "files": files}
+    )
+    target = _index_path(directory)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Written beside the target and moved into place: another Blender
+        # reading the index must never see half of it.
+        handover = target.with_suffix(f".{os.getpid()}.tmp")
+        handover.write_text(payload, encoding="utf-8")
+        handover.replace(target)
+    except OSError as exc:
+        print(f"[index] could not be saved: {exc}")
+
+
+def _file_index(path):
+    """The groups a .blend stores and the libraries it links.
+
+    Read from the bytes on disk, with ``fast_scan`` first: it streams the file
+    and decodes only the blocks the index needs, where BAT has to decompress the
+    whole thing into a temporary copy. BAT stays the fallback for any file the
+    fast path does not understand, so both agree by construction.
 
     Cached on ``(mtime, size)``: a file that has not changed since the last
     scan is not read again, which is what makes the second and later
     operations in a session stop paying for the whole folder.
     """
+    global _index_dirty
+
     stat = path.stat()
     key = (stat.st_mtime_ns, stat.st_size)
     cached = _index_cache.get(path)
     if cached is not None and cached[0] == key:
         return cached[1], cached[2]
 
-    with open_cached(path) as bfile:
-        groups = bat_utils.node_groups_in_blend(bfile)
-        stored = {g["name"] for g in groups if not g["linked"]}
-        linked = {Path(lib) for lib in bat_utils.libraries_in_blend(bfile)}
+    summary = fast_scan.read_summary(path)
+    if summary is None:
+        open_cached = _bat_open_cached()
+        if open_cached is None:
+            raise RuntimeError("neither fast_scan nor BAT could read it")
+        with open_cached(path) as bfile:
+            groups = bat_utils.node_groups_in_blend(bfile)
+            summary = (
+                {g["name"] for g in groups if not g["linked"]},
+                {Path(lib) for lib in bat_utils.libraries_in_blend(bfile)},
+            )
 
+    stored, linked = summary
     _index_cache[path] = (key, stored, linked)
+    _index_dirty = True
     return stored, linked
 
 
-def group_references(context=None) -> dict[str, set[Path]]:
+def candidate_files(above_level=None, context=None) -> list[Path]:
+    """The project files that could reference a group stored at `above_level`.
+
+    A file below the group's own level cannot link it: the level rule lets a
+    file link only groups stored below it. Those files are therefore not read
+    at all, which is most of a folder when the group sits high up. Files at the
+    group's own level are kept, and so is anything whose name carries no level:
+    a project that breaks the level rule must not lose a follower.
+    """
+    files = all_blend_files(context)
+    if above_level is None:
+        return files
+
+    candidates = []
+    for f in files:
+        level = find_level_from_path(f.name)
+        if level == -1 or level >= above_level:
+            candidates.append(f)
+    return candidates
+
+
+def group_references(context=None, above_level=None) -> dict[str, set[Path]]:
     """Map every node group name to the files that reference it.
 
     One pass over the project directory: each file is parsed once to read both
@@ -416,30 +550,50 @@ def group_references(context=None) -> dict[str, set[Path]]:
     node group appears on disk. Used by moves and renames to avoid re-reading
     the same .blend for every operation.
 
+    `above_level` narrows the pass to the files that could possibly reference a
+    group stored at that level, which is what keeps a large project cheap; see
+    ``candidate_files``.
+
     Files that cannot be read are reported under the ``UNREADABLE`` key so the
     caller can keep them in the run instead of silently dropping their links.
     """
-    files = all_blend_files(context)
+    global _index_dirty, _index_folder
+
+    directory = preferences.project_directory(context)
+    if _index_folder != directory:
+        # Another project: what is cached describes files that are not these.
+        _index_cache.clear()
+        _load_index(directory)
+        _index_folder = directory
+
+    files = candidate_files(above_level, context)
+
+    def read(path):
+        try:
+            return path, _file_index(path), None
+        except Exception as exc:
+            return path, None, exc
+
+    # Reading a file is mostly decompression, which lets go of the interpreter:
+    # split the folder across threads so those reads overlap instead of queueing
+    # one behind the other.
+    workers = max(1, min(MAX_WORKERS, os.cpu_count() or 1, len(files)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        results = list(pool.map(read, files))
+
     stored: dict[Path, set[str]] = {}
     linked: dict[Path, set[Path]] = {}
     unreadable: set[Path] = set()
-
-    open_cached = _bat_open_cached()
-    if open_cached is None:
-        return {UNREADABLE: set(files)}
-
-    # A file that was deleted or renamed out of the project must not keep
-    # answering from the cache.
-    present = set(files)
-    for stale in [p for p in _index_cache if p not in present]:
-        del _index_cache[stale]
-
-    for path in files:
-        try:
-            stored[path], linked[path] = _file_index(path, open_cached)
-        except Exception as exc:
-            print(f"{RED}[BAT ERROR] {path}: {exc}{RESET}")
+    for path, summary, error in results:
+        if summary is None:
+            print(f"{RED}[INDEX ERROR] {path}: {error}{RESET}")
             unreadable.add(path)
+        else:
+            stored[path], linked[path] = summary
+
+    if _index_dirty:
+        _index_dirty = False
+        _save_index(directory)
 
     refs: dict[str, set[Path]] = {}
     for path, names in stored.items():
@@ -457,9 +611,9 @@ def group_references(context=None) -> dict[str, set[Path]]:
     return refs
 
 
-def referencing_files(ng_name: str, context=None) -> set[Path]:
+def referencing_files(ng_name: str, context=None, above_level=None) -> set[Path]:
     """Files that reference `ng_name`, including any that could not be read."""
-    refs = group_references(context)
+    refs = group_references(context, above_level)
     return refs.get(ng_name, set()) | refs.get(UNREADABLE, set())
 
 
@@ -553,10 +707,12 @@ def move_ng_to_level_file(ng_name: str, level) -> bool:
 
     # Everything that referenced the group, gathered while the old location
     # still exists. The home, the current file and the target are handled on
-    # their own below.
+    # their own below. The scan is narrowed by the level the group leaves, not
+    # by the level it goes to: only files above the old home can link it, and
+    # files between the two levels are exactly the ones that must follow.
     followers = [
         f
-        for f in referencing_files(ng_name)
+        for f in referencing_files(ng_name, above_level=find_level_from_path(home.name))
         if f.resolve() not in (home, current, target)
     ]
 
@@ -666,8 +822,12 @@ def rename_node_group(ng_name: str, new_name: str, parent_file: str) -> bool:
         print(f"{RED}[Rename] {ng_name} is not stored in {parent_file}{RESET}")
         return False
 
+    # Narrowed by the level the group is stored at, for the same reason a move
+    # is: a file below it cannot link the group.
     followers = [
-        f for f in referencing_files(ng_name) if f.resolve() not in (home, current)
+        f
+        for f in referencing_files(ng_name, above_level=find_level_from_path(home.name))
+        if f.resolve() not in (home, current)
     ]
 
     if current == home:
