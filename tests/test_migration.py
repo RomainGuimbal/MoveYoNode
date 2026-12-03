@@ -97,6 +97,16 @@ class TestLibraryContents(MigrationTestCase):
         mid = bpy.data.node_groups["MidGroup"]
         self.assertEqual(len(mid.links), 2, "the links were made a second time")
 
+    def test_the_chain_keeps_its_input_values(self):
+        """The append carries the trees whole; no socket is rebuilt here."""
+        self.migrate()
+        self.open_lib()
+
+        mid_node = bpy.data.node_groups["TopGroup"].nodes["MidGroupNode"]
+        self.assertAlmostEqual(mid_node.inputs["Scale"].default_value, 2.5)
+        leaf_node = bpy.data.node_groups["MidGroup"].nodes["LeafGroupNode"]
+        self.assertAlmostEqual(leaf_node.inputs["Amount"].default_value, 7.25)
+
     def test_the_shader_group_moves_too(self):
         self.migrate()
 
@@ -304,6 +314,9 @@ class TestDependencyAlreadyStored(MynTestCase):
         leaf.interface.new_socket(
             "Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry"
         )
+        leaf.interface.new_socket(
+            "Amount", in_out="INPUT", socket_type="NodeSocketFloat"
+        )
         leaf.nodes.new("GeometryNodeSetPosition")
         leaf.use_fake_user = True
         bpy.ops.wm.save_as_mainfile(filepath=str(self.lib))
@@ -325,6 +338,7 @@ class TestDependencyAlreadyStored(MynTestCase):
         node = mid.nodes.new("GeometryNodeGroup")
         node.node_tree = bpy.data.node_groups["LeafGroup"]
         node.name = "LeafGroupNode"
+        node.inputs["Amount"].default_value = 7.25
         build_fixtures._wire_group(mid, node)
         mesh = bpy.data.meshes.new("Quad")
         mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
@@ -348,6 +362,18 @@ class TestDependencyAlreadyStored(MynTestCase):
         self.assertIsNotNone(child, "the group node lost the group it used")
         self.assertEqual(child, bpy.data.node_groups["LeafGroup"])
         self.assertIsNone(child.library, "the child is still a link")
+
+    def test_the_library_copy_keeps_the_values_on_its_child(self):
+        """Handing the node its child rebuilds its sockets, resetting them."""
+        self.migrate()
+        bpy.ops.wm.open_mainfile(filepath=str(self.lib))
+
+        node = bpy.data.node_groups["MidGroup"].nodes["LeafGroupNode"]
+        self.assertAlmostEqual(
+            node.inputs["Amount"].default_value,
+            7.25,
+            msg="the value the node held went with its sockets",
+        )
 
     def test_the_library_copy_keeps_the_noodles_on_its_child(self):
         """The link goes with the tree, so a group node without one is orphaned."""

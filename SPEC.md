@@ -150,6 +150,18 @@ per file:
   API, so neither restoring nor reporting one is possible. A name or a socket
   that resolves nowhere stops the run before anything is written. Converting a
   level file after the one below it has been converted is exactly this case.
+* Restoring that child resets the node: assigning the tree rebuilds the node's
+  sockets from the child's interface, so every input value the user typed comes
+  back at its default — a menu selection falls back to the first item, a float to
+  zero. The values are therefore recorded with the names and the links, and put
+  back onto the sockets carrying the same identifier once the child returns. A
+  socket is carried only if it holds a value of its own: numbers, text, menu
+  identifiers and the short float vectors (vector, colour, rotation). A geometry
+  or virtual socket holds nothing, and an ID socket points at a datablock of the
+  file being emptied, which the library cannot hold. A value the copy
+  cannot take stops the run the same way a missing socket does. The other paths
+  that re-point a group — the append, `user_remap` in either stage, and the
+  follower pass — carry the datablock whole and keep its values.
 * The files that used those groups *through* the converted file are repointed
   at the library once both stages have succeeded. The list is gathered before
   the run, while the source still stores the names. Only files that link a

@@ -73,7 +73,14 @@ def _migrate_script(source_path, lib_path) -> str:
        no sockets. The source names those children and those links before the
        library is opened, and the copies get them back by name and by socket
        identifier; a name or a socket that resolves nowhere stops the stage
-       before it saves anything.
+       before it saves anything. Handing a node a tree rebuilds its sockets from
+       the child's interface, which resets every input value on it, so the values
+       the node held are recorded with its neighbours and written back onto the
+       sockets that carry the same identifier. Those values are the ones a socket
+       holds on its own — numbers, text, menu identifiers, the small float
+       vectors; a geometry socket holds nothing and an ID socket would point into
+       the file being emptied, so neither is carried over. A value the copy cannot
+       take stops the stage the same way a socket name it cannot find does.
     2. ``handover`` reopens the source, links every migrated name back, moves the
        users onto the link while the local copy is still alive, then drops the
        local copy and saves. The names are freed by renaming the local copies
@@ -119,6 +126,27 @@ def _migrate_script(source_path, lib_path) -> str:
         "        for d in remaining.values():\n"
         "            d.difference_update(ready)\n"
         "    return out\n"
+        # A group node hands its input values to the child's interface, and
+        # only the values it holds itself: a geometry or virtual socket holds
+        # nothing, and an ID socket points at a datablock of the source that
+        # the library has no business storing. Numbers, text, menu identifiers
+        # and the small float vectors (vector, colour, rotation) survive as
+        # plain Python, which is what makes them restorable after the transfer.
+        "def socket_values(node):\n"
+        "    kept = {}\n"
+        "    for sock in node.inputs:\n"
+        "        try:\n"
+        "            value = sock.default_value\n"
+        "        except AttributeError:\n"
+        "            continue\n"
+        "        if isinstance(value, (bool, int, float, str)):\n"
+        "            kept[sock.identifier] = value\n"
+        "        else:\n"
+        "            try:\n"
+        "                kept[sock.identifier] = tuple(float(v) for v in value)\n"
+        "            except (TypeError, ValueError):\n"
+        "                continue\n"
+        "    return kept\n"
         "def store():\n"
         "    global moved\n"
         "    bpy.ops.wm.open_mainfile(filepath=source)\n"
@@ -139,11 +167,19 @@ def _migrate_script(source_path, lib_path) -> str:
         # the child is back. A Viewer is the exception: its sockets are the node
         # editor's own, so the links that end on one are left out of the record.
         "    wiring = {}\n"
+        # Assigning the tree rebuilds the node's sockets from the child's
+        # interface, which resets every input on it: the values the user typed
+        # are lost with the sockets they were typed on. They are recorded here
+        # as well, keyed the way the links are, and put back once the child is.
+        "    values = {}\n"
         "    for name, ng in trees.items():\n"
         "        for node in ng.nodes:\n"
         "            tree = getattr(node, 'node_tree', None)\n"
         "            if tree is not None:\n"
         "                children.setdefault(name, []).append((node.name, tree.name))\n"
+        "                kept = socket_values(node)\n"
+        "                if kept:\n"
+        "                    values.setdefault(name, {})[node.name] = kept\n"
         "        for link in ng.links:\n"
         "            if link.to_node.type == 'VIEWER':\n"
         "                continue\n"
@@ -197,6 +233,7 @@ def _migrate_script(source_path, lib_path) -> str:
         # datablock when it stores one, the copy appended in this run when the
         # child came along, a link into a third file when that is where it lives.
         "    lost = []\n"
+        "    rebuilt = []\n"
         "    for name, kept in canonical.items():\n"
         "        for node_name, child_name in children.get(name, []):\n"
         "            node = kept.nodes.get(node_name)\n"
@@ -207,10 +244,36 @@ def _migrate_script(source_path, lib_path) -> str:
         "                lost.append((name, node_name, child_name))\n"
         "                continue\n"
         "            node.node_tree = child\n"
+        "            rebuilt.append((name, node_name))\n"
         "    if lost:\n"
         "        for name, node_name, child_name in lost:\n"
         "            print('[ERROR]', name, '.', node_name, 'lost the group it used:', child_name)\n"
         "        print('[ERROR] nothing was written: the run cannot rebuild those groups')\n"
+        "        return False\n"
+        # Assigning the tree rebuilt the node's sockets from the child's
+        # interface, which reset every input on it. The values recorded from the
+        # source go back the same way the links do, by socket identifier: the
+        # node just took the child's interface, so the socket that carried a
+        # value is still the one with that identifier.
+        "    unwritten = []\n"
+        "    for name, node_name in rebuilt:\n"
+        "        node = canonical[name].nodes.get(node_name)\n"
+        "        for identifier, value in values.get(name, {}).get(node_name, {}).items():\n"
+        "            if node is None:\n"
+        "                unwritten.append((name, node_name, identifier, 'the node is gone'))\n"
+        "                continue\n"
+        "            sock = next((s for s in node.inputs if s.identifier == identifier), None)\n"
+        "            if sock is None:\n"
+        "                unwritten.append((name, node_name, identifier, 'the socket is gone'))\n"
+        "                continue\n"
+        "            try:\n"
+        "                sock.default_value = value\n"
+        "            except (TypeError, ValueError) as e:\n"
+        "                unwritten.append((name, node_name, identifier, e))\n"
+        "    if unwritten:\n"
+        "        for name, node_name, identifier, why in unwritten:\n"
+        "            print('[ERROR]', name, '.', node_name, '.', identifier, 'lost its value:', why)\n"
+        "        print('[ERROR] nothing was written: the run cannot restore those values')\n"
         "        return False\n"
         # The noodles that went with those trees come back the same way, matched
         # by socket identifier: the copy kept the child's interface, so the

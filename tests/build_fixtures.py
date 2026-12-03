@@ -109,11 +109,20 @@ def build_transition(outdir: Path, prefix: str = "SP", suffix: str = "Level") ->
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
     # A chain, so the groups have to reach the library in dependency order.
+    # Each group node also holds a value, because handing a node its tree
+    # rebuilds its sockets: a transition that drops and restores a child has to
+    # put the values back, and only a value tells that apart.
     leaf = _new_group("LeafGroup")
+    leaf.interface.new_socket(
+        "Amount", in_out="INPUT", socket_type="NodeSocketFloat"
+    )
     mid = _new_group("MidGroup")
-    _wire_group(mid, _add_group_node(mid, leaf, "LeafGroupNode"))
+    mid.interface.new_socket("Scale", in_out="INPUT", socket_type="NodeSocketFloat")
+    leaf_node = _wire_group(mid, _add_group_node(mid, leaf, "LeafGroupNode"))
+    leaf_node.inputs["Amount"].default_value = 7.25
     top = _new_group("TopGroup")
-    _wire_group(top, _add_group_node(top, mid, "MidGroupNode"))
+    mid_node = _wire_group(top, _add_group_node(top, mid, "MidGroupNode"))
+    mid_node.inputs["Scale"].default_value = 2.5
 
     # A shader group, so the transition is not geometry-only.
     shader = bpy.data.node_groups.new("ShaderGroup", "ShaderNodeTree")
