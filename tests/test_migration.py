@@ -7,12 +7,14 @@ background Blender process; assertions that need a live session reopen the file
 first.
 """
 
+import io
 import unittest
+from contextlib import redirect_stdout
 
 import bpy
 
 from move_yo_node import preferences
-from move_yo_node.migration import migrate_file_to_lib
+from move_yo_node.migration import migrate_file_to_lib, suffixed_pairs
 from tests import MynTestCase, build_fixtures
 
 GROUPS = {"LeafGroup", "MidGroup", "TopGroup", "ShaderGroup"}
@@ -202,6 +204,63 @@ class TestRefusals(MigrationTestCase):
 
         self.assertEqual(preferences.lib_file_path().resolve(), self.lib.resolve())
         self.assertIn("LeafGroup", self.disk_groups(self.lib))
+
+
+class TestSuffixedNames(MigrationTestCase):
+    """A file storing both `X` and its own `X.001` is refused, not converted.
+
+    Storing a group appends it, and an append copies every dependency that is
+    still local alongside it; those copies are merged back onto the group they
+    came from by name, a copy of `X` arriving as `X.001`. Blender bumps the
+    number instead of nesting it, so the copy of a group *named* `X.001`
+    arrives as `X.002`, inside the pattern of `X`. No pass keeps such a pair
+    apart, so the run stops with a message instead of folding two groups
+    together or dying on a datablock it already removed.
+    """
+
+    def add_suffixed_pair(self) -> None:
+        self.open_scene()
+        for name, node in (
+            ("Dup", "GeometryNodeSetPosition"),
+            ("Dup.001", "GeometryNodeTransform"),
+        ):
+            group = bpy.data.node_groups.new(name, "GeometryNodeTree")
+            group.nodes.new(node)
+            group.use_fake_user = True
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.scene))
+
+    def test_the_pair_is_refused(self):
+        self.add_suffixed_pair()
+
+        self.assertFalse(migrate_file_to_lib(self.scene, self.lib))
+
+    def test_nothing_is_written(self):
+        self.add_suffixed_pair()
+        scene_before = self.disk_groups(self.scene)
+
+        migrate_file_to_lib(self.scene, self.lib)
+
+        self.assertFalse(self.lib.exists(), "the refused run created the library")
+        self.assertEqual(self.disk_groups(self.scene), scene_before)
+
+    def test_the_message_names_the_pair_and_the_fix(self):
+        self.add_suffixed_pair()
+
+        output = io.StringIO()
+        with redirect_stdout(output):
+            migrate_file_to_lib(self.scene, self.lib)
+
+        printed = output.getvalue()
+        self.assertIn("'Dup' and 'Dup.001'", printed)
+        self.assertIn("rename one of them", printed)
+        self.assertIn("nothing was written", printed)
+
+    def test_the_pairs_are_the_names_one_is_named_after(self):
+        self.assertEqual(
+            suffixed_pairs({"Dup", "Dup.001", "Dup.002", "Other"}),
+            [("Dup", "Dup.001"), ("Dup", "Dup.002")],
+        )
+        self.assertEqual(suffixed_pairs({"A", "B", "AB"}), [])
 
 
 class TestAdoption(MigrationTestCase):

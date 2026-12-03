@@ -142,6 +142,12 @@ per file:
   that datablock is not known to be the group that moved. Each follower is
   opened and saved **once**, whatever the number of groups it takes over — the
   cost of the pass follows the number of files, never the number of groups.
+* A file that stores one group named after another — `Dup` beside `Dup.001` — is
+  refused before anything is written, with the pairs listed. The store stage
+  merges the copies an append drags in by matching the moved group's name
+  against a trailing number, so `Dup.001` and a copy of `Dup` uniquified to
+  `Dup.002` are indistinguishable: one of the two is dropped as a stray and the
+  run then works on a tree Blender already freed. See §7.6.
 * No level is consulted. The level operators keep working on unconverted files
   until the last one has been migrated.
 
@@ -276,3 +282,14 @@ This document asserts nothing about the current pass rate. Run the suite.
    well-formed project a home never uses its own group, so a move out of it
    removes every trace — if that file held nothing else, it stays as an empty
    level file.
+6. **The transition refuses files whose group names collide by suffix.** The
+   store stage of the migration merges the dependency copies an append drags in
+   by matching the moved group's name plus an optional trailing number, because
+   Blender uniquifies copies that way. When the file being converted already
+   stores `Dup` and `Dup.001`, the copy of `Dup` arrives as `Dup.002` and falls
+   inside `Dup`'s pattern, so the canonical `Dup.001` can be dropped as a stray
+   and the next line touch a freed tree: `StructRNA ... has been removed`.
+   Rather than guess which copy is which, the run stops before writing anything
+   and asks for one of the names to change. A provenance-based merge (tagging
+   the copies this run created instead of pattern-matching names) would remove
+   the refusal; it is not implemented.

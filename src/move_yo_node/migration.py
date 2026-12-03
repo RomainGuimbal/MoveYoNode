@@ -10,6 +10,7 @@ Nothing here reads a level or a level file name. When the last file has been
 converted, the level machinery in ``__init__`` has no user left.
 """
 
+import re
 from pathlib import Path
 
 import bpy
@@ -25,6 +26,28 @@ MIGRATED = "[migrated] True"
 def lib_file_path(context=None) -> Path:
     """The library every converted file links its node groups from."""
     return preferences.lib_file_path(context)
+
+
+def suffixed_pairs(names) -> list[tuple[str, str]]:
+    """Pairs of names a conversion cannot keep apart: ``X`` and ``X.<digits>``.
+
+    Storing a group appends it, and an append copies every dependency that is
+    still local in the source along with it. Those copies are merged back onto
+    the group they were copied from by name, as a copy of ``X`` arrives as
+    ``X.001``. Blender builds that suffix by taking the base name and bumping
+    the number, so the copy of a group *named* ``X.001`` arrives as ``X.002``:
+    inside the pattern of ``X``. A file that stores both names therefore has no
+    conversion that keeps them distinct, so it is refused before anything is
+    written instead of being folded together halfway through.
+    """
+    ordered = sorted(names)
+    pairs = []
+    for base in ordered:
+        pattern = re.compile(r"\A" + re.escape(base) + r"(?:\.\d+)?\Z")
+        for other in ordered:
+            if other != base and pattern.match(other):
+                pairs.append((base, other))
+    return pairs
 
 
 def _migrate_script(source_path, lib_path) -> str:
@@ -205,6 +228,12 @@ def _migrate_script(source_path, lib_path) -> str:
         "    print('[migrated]', bool(store() and handover()))\n"
         "except Exception as e:\n"
         "    print('[ERROR] migration failed: %s' % e)\n"
+        # The store stage merges appended copies by name; a file whose groups
+        # are named X and X.<number> is refused before the run, so reaching this
+        # is something else. It is still the message that makes sense of it.
+        "    if isinstance(e, ReferenceError):\n"
+        "        print('[ERROR] a node group was removed while the run still had')\n"
+        "        print('[ERROR] to use it: check for a group named after another')\n"
         # The runner only relays the lines it can recognise, so the traceback is
         # marked like the rest: the operator sends the user to the console.
         "    for line in traceback.format_exc().splitlines():\n"
@@ -293,6 +322,9 @@ def migrate_file_to_lib(source_path, lib_path=None) -> bool:
     group and a single library cannot hold two. A group the library links from
     the file being converted is the one exception: the local copy is that same
     group, so it replaces the link, and files can be converted in any order.
+    A file that stores both a name and its own suffixed copy — ``X`` beside
+    ``X.001`` — is refused as well: the store stage names the copies it merges
+    that way, so such a pair has no conversion that keeps both groups.
 
     Converting one file changes where the groups live for every file that was
     linking them *from* it, so those files are repointed too. The list is
@@ -330,6 +362,22 @@ def migrate_file_to_lib(source_path, lib_path=None) -> bool:
     # through the source. A file the index could not read comes along: the
     # rewrite leaves it alone unless it links the group from the source anyway.
     stored, _ = _file_index(source)
+
+    # A name and its own suffixed copy cannot be told apart by the store stage,
+    # so the run is refused here, before a process is started or a file opened.
+    pairs = suffixed_pairs(stored)
+    if pairs:
+        for base, other in pairs:
+            print(
+                f"{RED}[Migrate] {source.name} stores '{base}' and '{other}': "
+                f"one is named after the other{RESET}"
+            )
+        print(
+            f"{RED}[Migrate] rename one of them, then run again: nothing was "
+            f"written{RESET}"
+        )
+        return False
+
     candidates = group_references()
     unreadable = candidates.get(UNREADABLE, set())
     names_by_file: dict[Path, list[str]] = {}
