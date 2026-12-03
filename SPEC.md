@@ -134,6 +134,22 @@ per file:
   case is not a clash — a group the library *links from the file being
   converted* is that same group, so the local copy takes the link's place. That
   is what makes the order of the conversion free.
+* A group whose child the library already stores keeps that child. The file
+  being converted can only reach it through a link *into the library*, and a
+  `.blend` cannot link a datablock from itself, so the copy arrives with the
+  group node's child dropped to `None` — with `link=False` and with `link=True`
+  alike, and `make_local` does not bring it back. The links that touched that
+  node go with it, because a group node without a tree has no sockets: the
+  child comes back pointing at nothing, floating in a tree it no longer wires.
+  The names are the only thing that survives, so the source records them, and
+  the copy's links, by node and socket identifier, before the library is
+  opened; the copies are re-pointed at the library's own datablock and their
+  noodles are made again. A link that ends on a **Viewer** is left out of both:
+  a Viewer's sockets belong to the node editor, which builds them on demand and
+  rebuilds what it shows, and Blender refuses to have them added through the
+  API, so neither restoring nor reporting one is possible. A name or a socket
+  that resolves nowhere stops the run before anything is written. Converting a
+  level file after the one below it has been converted is exactly this case.
 * The files that used those groups *through* the converted file are repointed
   at the library once both stages have succeeded. The list is gathered before
   the run, while the source still stores the names. Only files that link a

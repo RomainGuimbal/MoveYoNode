@@ -35,6 +35,20 @@ def _add_group_node(parent: bpy.types.NodeTree, child: bpy.types.NodeTree, name:
     return node
 
 
+def _wire_group(parent: bpy.types.NodeTree, group_node):
+    """Run the tree's geometry through the group node, in and out.
+
+    Without a noodle a group node that loses its child is only invisible, and a
+    transition that drops the wiring still looks right. Every group in the
+    transition fixture is wired for that reason.
+    """
+    enter = parent.nodes.new("NodeGroupInput")
+    leave = parent.nodes.new("NodeGroupOutput")
+    parent.links.new(enter.outputs[0], group_node.inputs[0])
+    parent.links.new(group_node.outputs[0], leave.inputs[0])
+    return group_node
+
+
 def _save(path: Path):
     bpy.ops.wm.save_as_mainfile(filepath=str(path))
 
@@ -97,9 +111,9 @@ def build_transition(outdir: Path, prefix: str = "SP", suffix: str = "Level") ->
     # A chain, so the groups have to reach the library in dependency order.
     leaf = _new_group("LeafGroup")
     mid = _new_group("MidGroup")
-    _add_group_node(mid, leaf, "LeafGroupNode")
+    _wire_group(mid, _add_group_node(mid, leaf, "LeafGroupNode"))
     top = _new_group("TopGroup")
-    _add_group_node(top, mid, "MidGroupNode")
+    _wire_group(top, _add_group_node(top, mid, "MidGroupNode"))
 
     # A shader group, so the transition is not geometry-only.
     shader = bpy.data.node_groups.new("ShaderGroup", "ShaderNodeTree")

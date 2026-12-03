@@ -67,6 +67,13 @@ def _migrate_script(source_path, lib_path) -> str:
        library copy is not known to be the same group. One name is not a clash:
        a group the library links from the file being converted is the same
        group, so the local copy replaces that link instead.
+       A group node whose child was a link *into this library* arrives with the
+       child dropped, because a file cannot link a datablock from itself, and the
+       links that touched that node go with it: a group node without a tree has
+       no sockets. The source names those children and those links before the
+       library is opened, and the copies get them back by name and by socket
+       identifier; a name or a socket that resolves nowhere stops the stage
+       before it saves anything.
     2. ``handover`` reopens the source, links every migrated name back, moves the
        users onto the link while the local copy is still alive, then drops the
        local copy and saves. The names are freed by renaming the local copies
@@ -121,6 +128,29 @@ def _migrate_script(source_path, lib_path) -> str:
         "        return True\n"
         "    names = sorted(trees)\n"
         "    deps = {name: local_deps(ng, trees) for name, ng in trees.items()}\n"
+        # A group node whose tree is a link into the library itself cannot keep
+        # that pointer: a file cannot link a datablock from itself, so the copy
+        # arrives with the child dropped. The names are all that survives the
+        # transfer, so they are read here, while the source is the open file.
+        "    children = {}\n"
+        # The links that touched a group node go with its tree: a group node
+        # without one has no sockets, so every noodle on it is dropped. They are
+        # recorded here too, by node and socket identifier, and made again once
+        # the child is back. A Viewer is the exception: its sockets are the node
+        # editor's own, so the links that end on one are left out of the record.
+        "    wiring = {}\n"
+        "    for name, ng in trees.items():\n"
+        "        for node in ng.nodes:\n"
+        "            tree = getattr(node, 'node_tree', None)\n"
+        "            if tree is not None:\n"
+        "                children.setdefault(name, []).append((node.name, tree.name))\n"
+        "        for link in ng.links:\n"
+        "            if link.to_node.type == 'VIEWER':\n"
+        "                continue\n"
+        "            wiring.setdefault(name, []).append((\n"
+        "                link.from_node.name, link.from_socket.identifier,\n"
+        "                link.to_node.name, link.to_socket.identifier,\n"
+        "            ))\n"
         "    if os.path.isfile(lib):\n"
         "        bpy.ops.wm.open_mainfile(filepath=lib)\n"
         "    else:\n"
@@ -162,6 +192,48 @@ def _migrate_script(source_path, lib_path) -> str:
         "        appended.extend(got)\n"
         "    moved = order\n"
         "    canonical = dict(zip(order, appended))\n"
+        # The child a group node used to point at is gone when that child was a
+        # link into this library. It is put back by name: the library's own
+        # datablock when it stores one, the copy appended in this run when the
+        # child came along, a link into a third file when that is where it lives.
+        "    lost = []\n"
+        "    for name, kept in canonical.items():\n"
+        "        for node_name, child_name in children.get(name, []):\n"
+        "            node = kept.nodes.get(node_name)\n"
+        "            if node is None or getattr(node, 'node_tree', None) is not None:\n"
+        "                continue\n"
+        "            child = canonical.get(child_name) or bpy.data.node_groups.get(child_name)\n"
+        "            if child is None:\n"
+        "                lost.append((name, node_name, child_name))\n"
+        "                continue\n"
+        "            node.node_tree = child\n"
+        "    if lost:\n"
+        "        for name, node_name, child_name in lost:\n"
+        "            print('[ERROR]', name, '.', node_name, 'lost the group it used:', child_name)\n"
+        "        print('[ERROR] nothing was written: the run cannot rebuild those groups')\n"
+        "        return False\n"
+        # The noodles that went with those trees come back the same way, matched
+        # by socket identifier: the copy kept the child's interface, so the
+        # socket a link arrived on is still the one with that identifier. A link
+        # that survived the transfer is already there and is not made twice.
+        "    unwired = []\n"
+        "    for name, kept in canonical.items():\n"
+        "        for from_node, from_socket, to_node, to_socket in wiring.get(name, []):\n"
+        "            tail = kept.nodes.get(from_node)\n"
+        "            head = kept.nodes.get(to_node)\n"
+        "            out = next((s for s in tail.outputs if s.identifier == from_socket), None) if tail else None\n"
+        "            into = next((s for s in head.inputs if s.identifier == to_socket), None) if head else None\n"
+        "            if out is None or into is None:\n"
+        "                unwired.append((name, from_node + '.' + from_socket, to_node + '.' + to_socket))\n"
+        "                continue\n"
+        "            if any(l.from_socket == out and l.to_socket == into for l in kept.links):\n"
+        "                continue\n"
+        "            kept.links.new(out, into)\n"
+        "    if unwired:\n"
+        "        for name, tail, head in unwired:\n"
+        "            print('[ERROR]', name, ': cannot reconnect', tail, 'to', head)\n"
+        "        print('[ERROR] nothing was written: the run cannot rebuild those groups')\n"
+        "        return False\n"
         "    for name, kept in canonical.items():\n"
         # The link the library had into the converted file is replaced by the
         # copy, so the users inside the library follow too.

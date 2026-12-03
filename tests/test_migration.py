@@ -82,6 +82,21 @@ class TestLibraryContents(MigrationTestCase):
         leaf_node = node.node_tree.nodes["LeafGroupNode"]
         self.assertEqual(leaf_node.node_tree, bpy.data.node_groups["LeafGroup"])
 
+    def test_the_internal_chain_keeps_its_noodles(self):
+        """A dependency appended with its parent keeps its wiring, once."""
+        self.migrate()
+        self.open_lib()
+
+        top = bpy.data.node_groups["TopGroup"]
+        wired = {(l.from_node.name, l.to_node.name) for l in top.links}
+        self.assertEqual(
+            wired,
+            {("Group Input", "MidGroupNode"), ("MidGroupNode", "Group Output")},
+            "the chain lost its wiring",
+        )
+        mid = bpy.data.node_groups["MidGroup"]
+        self.assertEqual(len(mid.links), 2, "the links were made a second time")
+
     def test_the_shader_group_moves_too(self):
         self.migrate()
 
@@ -261,6 +276,197 @@ class TestSuffixedNames(MigrationTestCase):
             [("Dup", "Dup.001"), ("Dup", "Dup.002")],
         )
         self.assertEqual(suffixed_pairs({"A", "B", "AB"}), [])
+
+
+class TestDependencyAlreadyStored(MynTestCase):
+    """A group whose child the library already stores.
+
+    The source can only reach that child through a link into the library, and a
+    file cannot link a datablock from itself, so the copy arrives with the child
+    dropped. The name is the only thing that survives the transfer, and
+    re-pointing the copy at the library's own datablock is what keeps the group
+    usable. This is the level-1 case: level 0 was converted first.
+    """
+
+    build_levels = False
+
+    def setUp(self):
+        super().setUp()
+        self.lib = self.tmpdir / f"{self.prefix} NodeLib.blend"
+        self.scene = self.tmpdir / f"{self.prefix} Scene.blend"
+
+        # The library already holds the primitive.
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        leaf = bpy.data.node_groups.new("LeafGroup", "GeometryNodeTree")
+        leaf.interface.new_socket(
+            "Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"
+        )
+        leaf.interface.new_socket(
+            "Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry"
+        )
+        leaf.nodes.new("GeometryNodeSetPosition")
+        leaf.use_fake_user = True
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.lib))
+
+        # The file being converted links it from the library, and stores a group
+        # that uses it plus an object, so the group has a user to follow.
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        with bpy.data.libraries.load(
+            str(self.lib), link=True, relative=True
+        ) as (_, data_to):
+            data_to.node_groups = ["LeafGroup"]
+        mid = bpy.data.node_groups.new("MidGroup", "GeometryNodeTree")
+        mid.interface.new_socket(
+            "Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"
+        )
+        mid.interface.new_socket(
+            "Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry"
+        )
+        node = mid.nodes.new("GeometryNodeGroup")
+        node.node_tree = bpy.data.node_groups["LeafGroup"]
+        node.name = "LeafGroupNode"
+        build_fixtures._wire_group(mid, node)
+        mesh = bpy.data.meshes.new("Quad")
+        mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+        driven = bpy.data.objects.new("Driven", mesh)
+        bpy.context.scene.collection.objects.link(driven)
+        driven.modifiers.new("Geometry Nodes", "NODES").node_group = mid
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.scene))
+
+    def migrate(self) -> None:
+        self.assertTrue(
+            migrate_file_to_lib(self.scene, self.lib), "the migration failed"
+        )
+
+    def test_the_library_copy_keeps_its_child(self):
+        self.migrate()
+        bpy.ops.wm.open_mainfile(filepath=str(self.lib))
+
+        mid = bpy.data.node_groups["MidGroup"]
+        self.assertIsNone(mid.library, "the group did not become local")
+        child = mid.nodes["LeafGroupNode"].node_tree
+        self.assertIsNotNone(child, "the group node lost the group it used")
+        self.assertEqual(child, bpy.data.node_groups["LeafGroup"])
+        self.assertIsNone(child.library, "the child is still a link")
+
+    def test_the_library_copy_keeps_the_noodles_on_its_child(self):
+        """The link goes with the tree, so a group node without one is orphaned."""
+        self.migrate()
+        bpy.ops.wm.open_mainfile(filepath=str(self.lib))
+
+        mid = bpy.data.node_groups["MidGroup"]
+        wired = {(l.from_node.name, l.to_node.name) for l in mid.links}
+        self.assertEqual(
+            wired,
+            {("Group Input", "LeafGroupNode"), ("LeafGroupNode", "Group Output")},
+            "the group node is left floating",
+        )
+
+    def test_the_library_stores_the_child_once(self):
+        self.migrate()
+
+        self.assertEqual(set(self.disk_groups(self.lib)), {"LeafGroup", "MidGroup"})
+
+    def test_the_source_resolves_through_the_library(self):
+        self.migrate()
+        bpy.ops.wm.open_mainfile(filepath=str(self.scene))
+
+        mid = bpy.data.node_groups["MidGroup"]
+        self.assertIsNotNone(mid.library, "the group is still local to the file")
+        child = mid.nodes["LeafGroupNode"].node_tree
+        self.assertIsNotNone(child, "the group node lost the group it used")
+        self.assertEqual(child.name, "LeafGroup")
+
+    def test_the_modifier_still_drives_the_group(self):
+        self.migrate()
+        bpy.ops.wm.open_mainfile(filepath=str(self.scene))
+
+        modifier = bpy.data.objects["Driven"].modifiers["Geometry Nodes"]
+        self.assertIsNotNone(modifier.node_group)
+        self.assertEqual(modifier.node_group.name, "MidGroup")
+
+
+class TestViewerNode(MynTestCase):
+    """A link ending on a Viewer is the node editor's, not the file's.
+
+    Blender builds a Viewer's sockets on demand and refuses to have them added
+    through the API, so they cannot be reconnected the way a group node's links
+    are, and they do not need to be: the editor rebuilds what it shows. One such
+    link used to refuse the whole run, which left the file unmigrated.
+    """
+
+    build_levels = False
+
+    def setUp(self):
+        super().setUp()
+        self.lib = self.tmpdir / f"{self.prefix} NodeLib.blend"
+        self.scene = self.tmpdir / f"{self.prefix} Scene.blend"
+
+        # The library already holds the primitive, so the group node in the file
+        # reaches it through a link and loses its child on the way in.
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        leaf = bpy.data.node_groups.new("LeafGroup", "GeometryNodeTree")
+        leaf.interface.new_socket(
+            "Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"
+        )
+        leaf.interface.new_socket(
+            "Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry"
+        )
+        leaf.nodes.new("GeometryNodeSetPosition")
+        leaf.use_fake_user = True
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.lib))
+
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        with bpy.data.libraries.load(
+            str(self.lib), link=True, relative=True
+        ) as (_, data_to):
+            data_to.node_groups = ["LeafGroup"]
+        mid = bpy.data.node_groups.new("MidGroup", "GeometryNodeTree")
+        mid.interface.new_socket(
+            "Geometry", in_out="INPUT", socket_type="NodeSocketGeometry"
+        )
+        mid.interface.new_socket(
+            "Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry"
+        )
+        node = mid.nodes.new("GeometryNodeGroup")
+        node.node_tree = bpy.data.node_groups["LeafGroup"]
+        node.name = "LeafGroupNode"
+        build_fixtures._wire_group(mid, node)
+        viewer = mid.nodes.new("GeometryNodeViewer")
+        mid.links.new(node.outputs[0], viewer.inputs[0])
+        mid.use_fake_user = True
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.scene))
+
+    def test_the_viewer_does_not_stop_the_run(self):
+        self.assertTrue(
+            migrate_file_to_lib(self.scene, self.lib), "the migration failed"
+        )
+        bpy.ops.wm.open_mainfile(filepath=str(self.lib))
+
+        mid = bpy.data.node_groups["MidGroup"]
+        self.assertIsNotNone(
+            mid.nodes["LeafGroupNode"].node_tree, "the group node lost its child"
+        )
+        self.assertEqual(set(self.disk_groups(self.lib)), {"LeafGroup", "MidGroup"})
+
+    def test_the_other_noodles_are_still_made_again(self):
+        """Leaving the Viewer out must not switch the re-wiring off."""
+        self.assertTrue(
+            migrate_file_to_lib(self.scene, self.lib), "the migration failed"
+        )
+        bpy.ops.wm.open_mainfile(filepath=str(self.lib))
+
+        mid = bpy.data.node_groups["MidGroup"]
+        wired = {
+            (l.from_node.name, l.to_node.name)
+            for l in mid.links
+            if l.to_node.type != "VIEWER"
+        }
+        self.assertEqual(
+            wired,
+            {("Group Input", "LeafGroupNode"), ("LeafGroupNode", "Group Output")},
+            "the links around the group node were lost",
+        )
 
 
 class TestAdoption(MigrationTestCase):
