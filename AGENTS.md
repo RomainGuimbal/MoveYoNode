@@ -22,7 +22,8 @@ path, one file, nothing around it. No outside reads — not even a listing.**
   resolving/confirming a path. Need the path? Ask.
 - A file outside becomes readable only if the user pastes its contents.
 - `MYN_BLENDER` supplies the path. No machine-specific path in committed code,
-  and the runner must not search the filesystem.
+  and the runner must not search the filesystem. On this machine `blender` is on
+  `PATH`, so `MYN_BLENDER=blender` is the value to use: no need to ask.
 - `sys.path`: only `src/` (computed from `__file__`) and the repo root. Nothing
   above the repo root.
 

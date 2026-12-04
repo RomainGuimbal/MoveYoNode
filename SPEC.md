@@ -75,6 +75,8 @@ preferences panel) plus the test module covering it.
 | 3.6 | See where a group is stored and who links it | `node.myn_node_group_report` | `test_report` |
 | 3.7 | Drop a node for every local Geometry Nodes group | `node.add_local_geometry_node_groups` | none |
 | 3.8 | Empty the open file of its node groups into the node library, and repoint the files that used them through it | `node.myn_migrate_file_to_lib` | `test_migration` |
+| 3.9 | Push the selected group into the node library, replacing the group already stored under that name when asked | `node.myn_push_node_group` | `test_push` |
+| 3.10 | Run every operator from one panel in the node editor | Node editor sidebar, `MYN` tab (`ui.py`) | none |
 
 What the user actually observes:
 
@@ -94,6 +96,14 @@ What the user actually observes:
   names, local/linked collisions and similar names.
 * **Move** and **rename** take seconds per rewritten file; the cursor switches
   to `WAIT` while they run.
+* **Push** asks first: a small dialog names the group, the file it leaves and the
+  library it enters, and carries the **Overwrite** tick whether or not the library
+  already stores the name (§3.9).
+* **The panel** draws every operator of this section under the node editor's
+  `MYN` sidebar tab, each with its own label and nothing else: a button runs the
+  same `poll` and `invoke` the search menu does. The five that read the selected
+  group node are greyed out while none is selected, where the operator alone
+  would report `Select a group node first` after the click (§3.10).
 
 ### 3.8 The transition to a single node library
 
@@ -143,6 +153,45 @@ run once per file:
 * A file that stores one group named after another — `Dup` beside `Dup.001` — is
   refused before anything is written, with the pairs listed. See §7.6.
 
+### 3.9 Pushing a single group into the library
+
+The transition moves a whole file; `node.myn_push_node_group` is the same move for
+the one group selected in a Node editor, in the other direction from §3.2. It
+asks before acting, and its dialog names the group, the file it leaves and the
+library it enters:
+
+* The library receives the group and the file ends up **linking** it back, so the
+  group has one home, as after §3.8 — unless nothing in the file used it, in which
+  case the link goes too (§7.5). A group this file does not store — one it
+  links from elsewhere — is refused, as is the library file itself; nothing is
+  written.
+* A name the library already stores is what **Overwrite** is about, and the tick
+  is always in the dialog — a tick that appears only once the clash exists is one
+  nobody finds. Without it the run stops before anything is written, with the name
+  reported. With it, the
+  datablock in the way hands its users over first: the groups **stored in the
+  library** that used it point at the copy afterwards, so parents in the library
+  keep working under the same name. A group the library *links from the file being
+  pushed* is that same group — the link is what the append replaces, and it needs
+  no overwrite.
+* A group node inside the pushed group that used a group **the library stores**
+  arrives with its child dropped, for the reason §3.8 gives. It is re-pointed at
+  the library's copy, and the values, the noodles and the multi-input order that
+  went with its sockets come back by node name and socket identifier under §3.8's
+  rules; a name, socket or value that resolves nowhere stops the run. Whatever
+  that child uses then resolves inside the library, which is what lets a chain of
+  any depth survive the push.
+* A child **stored in the file being pushed** is refused before anything is
+  written, with the node and child named: the append would copy it into the
+  library, giving a group that has a home a second one. Push that child first, or
+  convert the file with §3.8. A group node pointing at no group is refused the
+  same way.
+* The files that linked the group **from the pushed file** are repointed at the
+  library, each opened and saved once, using a list gathered before the run. The
+  operator saves and reloads the open file, since the disk work happens in another
+  process; the cursor turns `WAIT` while it runs and undo does not cover it
+  (§7.2).
+
 ## 4. Internals
 
 Supporting machinery. No user ever calls these directly; they exist so the
@@ -156,7 +205,7 @@ operators in section 3 obey section 2.
 | Reference index | `group_references`, `referencing_files`, `_file_index`, `_load_index`, `_save_index` | One pass over the folder giving `group name -> files`, plus an `UNREADABLE` key; each file's contribution cached on its `(mtime, size)` |
 | File inspection (BAT) | `bat_utils`: `strip_id_code`, `local_node_group_name`, `library_filepath`, `node_groups_in_blend`, `libraries_in_blend` | Reads `NT`/`LI` blocks; the directory entry carries a two-letter code, stripped before comparing; `library_filepath` reads `(b"id", b"lib")` because `bNodeTree` has no top-level `lib` |
 | Settings indirection | `preferences.settings()` -> `Settings` | Dataclass mirroring the registered `AddonPreferences`, and the source of truth when the add-on is not enabled; RNA structs cannot be instantiated outside the registry |
-| Background rewriting | `_blender_command`, `_run_blender_script`, `_move_group_script`, `_rename_group_script`, `_remap_script`, `_run_in_parallel`, `_script_succeeded` | Generated scripts, one per rewrite task, split across worker processes: one per core up to eight, chunks balanced by file size |
+| Background rewriting | `_blender_command`, `_run_blender_script`, `_move_group_script`, `_rename_group_script`, `_remap_script`, `_push_script`, `_run_in_parallel`, `_script_succeeded` | Generated scripts, one per rewrite task, split across worker processes: one per core up to eight, chunks balanced by file size |
 | Analysis / GUI split | `find_users` (pure), `open_pinned_windows` (GUI only) | Keeps the socket analysis usable in `--background` |
 
 Background work runs on `bpy.app.binary_path`, the binary the session runs on:
@@ -168,7 +217,14 @@ appends the group to the library and has the old home hand its users over to a l
 and drop its copy, both stages sharing one process. Targets come from
 `group_references()` rather than a per-check re-read, and the followers are
 collected *before* anything on disk is touched; `remap_in_followers` and
-`remap_name_in_files` are the shared rewrite passes.
+`remap_name_in_files` are the shared rewrite passes. `push_ng_to_lib` reads the
+same index for the followers it will repoint, then runs `_push_script`: one
+process, two stages, `store` then `handover`. `store` reads the pushed group out
+of the source, appends it into the library, merges back the copies the append
+dragged in, replaces the datablock under the same name and saves; `handover`
+reopens the source, frees the name, links the group back from the library, moves
+its users onto the link and drops the copy. The library is written first, so a
+failure in the second stage leaves the group in both files rather than nowhere.
 
 ## 5. Code map
 
@@ -179,6 +235,8 @@ src/move_yo_node/fast_scan.py   streaming .blend reader behind the index
 src/move_yo_node/bat_utils.py   thin wrappers over blender_asset_tracer
 src/move_yo_node/node_report.py the per-file report and its operator
 src/move_yo_node/migration.py   the transition, followers included
+src/move_yo_node/push.py        pushing one group into the library, dialog included
+src/move_yo_node/ui.py          sidebar panel listing every operator
 src/move_yo_node/wheels/        bundled BAT wheel, declared in the manifest
 tests/                          MynTestCase, fixtures, test_*.py
 run_tests.py                    launches the suite inside Blender
@@ -218,7 +276,9 @@ This document asserts nothing about the current pass rate. Run the suite.
    links are used; importing a `.blend` normally changes both.
 5. **A group that leaves a file it never used leaves nothing behind.** A home
    never uses its own group, so a move out of it removes every trace — if that
-   file held nothing else, it stays behind as an empty `.blend`.
+   file held nothing else, it stays behind as an empty `.blend`. A push of a group
+   nothing used leaves the source with neither the group nor the library link
+   (§3.9).
 6. **The transition refuses files whose group names collide by suffix.** The
    store stage merges the copies an append drags in by matching the moved group's
    name plus an optional trailing number, the way Blender uniquifies them, so a

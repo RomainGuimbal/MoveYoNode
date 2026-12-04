@@ -15,7 +15,7 @@ from pathlib import Path
 
 import bpy
 
-from . import bat_utils, fast_scan, migration, node_report, preferences
+from . import bat_utils, fast_scan, migration, node_report, preferences, push, ui
 
 # ─────────────────────────── ANSI COLORS ─────────────────────────────────── #
 RED = "\033[91m"
@@ -1181,9 +1181,14 @@ def register():
         bpy.utils.register_class(c)
     node_report.register()
     migration.register()
+    push.register()
+    # Last: the panel draws buttons for the operators above.
+    ui.register()
 
 
 def unregister():
+    ui.unregister()
+    push.unregister()
     migration.unregister()
     node_report.unregister()
     for c in classes[::-1]:
