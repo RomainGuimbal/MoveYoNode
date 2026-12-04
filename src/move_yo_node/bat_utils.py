@@ -47,7 +47,7 @@ def library_filepath(parent, name):
     """
     Absolute path of a library reference, resolved against the linking file.
 
-    Blender writes the path either relative to the .blend ("//SP Level 0.blend")
+    Blender writes the path either relative to the .blend ("//SP NodeLib.blend")
     or absolute; the relative form is what keeps a project folder working after
     it is moved, so both have to be honoured.
     """

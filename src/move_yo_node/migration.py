@@ -1,13 +1,9 @@
-"""Transition from the level hierarchy to a single node library file.
+"""Move a file's node groups into the single node library file.
 
-The level system asked the user to keep every group at the right height in a
-stack of level files. The project is moving to one library file instead: it
-stores every node group, and every other .blend links the groups it uses from
-there. This module holds the one-way step that takes a file there — every group
-it stores locally moves into the library, and the file is left linking them.
-
-Nothing here reads a level or a level file name. When the last file has been
-converted, the level machinery in ``__init__`` has no user left.
+One library file stores every node group of the project, and every other .blend
+links the groups it uses from there. This module holds the one-way step that
+takes a file there — every group it stores locally moves into the library, and
+the file is left linking them.
 """
 
 import re

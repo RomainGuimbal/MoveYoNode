@@ -8,7 +8,7 @@ from tests import MynTestCase
 class TestRenameModifiers(MynTestCase):
     def setUp(self):
         super().setUp()
-        self.open_level(0)
+        self.open_file(self.lib)
         self.ng = bpy.data.node_groups["BaseGroup"]
 
     def _object_with_modifier(self, name, ng, mod_name="GeometryNodes"):

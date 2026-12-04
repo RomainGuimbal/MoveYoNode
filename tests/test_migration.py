@@ -36,25 +36,23 @@ def socket_order(tree, node_name: str) -> list[str]:
 
 
 class MigrationTestCase(MynTestCase):
-    """A scene file holding every kind of node group user, and no library yet."""
+    """A file holding every kind of node group user, and no library yet."""
 
-    build_levels = False
+    build_project = False
 
     def setUp(self):
         super().setUp()
-        self.transition = build_fixtures.build_transition(
-            self.tmpdir, self.prefix, self.suffix
-        )
-        self.scene = self.transition["scene"]
+        self.transition = build_fixtures.build_transition(self.tmpdir, self.prefix)
+        self.source = self.transition["main"]
         self.lib = self.transition["lib"]
 
     def migrate(self) -> None:
         self.assertTrue(
-            migrate_file_to_lib(self.scene, self.lib), "the migration failed"
+            migrate_file_to_lib(self.source, self.lib), "the migration failed"
         )
 
-    def open_scene(self) -> None:
-        bpy.ops.wm.open_mainfile(filepath=str(self.scene))
+    def open_source(self) -> None:
+        bpy.ops.wm.open_mainfile(filepath=str(self.source))
 
     def open_lib(self) -> None:
         bpy.ops.wm.open_mainfile(filepath=str(self.lib))
@@ -141,27 +139,27 @@ class TestSourceFile(MigrationTestCase):
     def test_the_source_keeps_no_local_group(self):
         """A converted file stores no node group block at all: they are links."""
         self.migrate()
-        self.open_scene()
+        self.open_source()
 
         local = [ng.name for ng in bpy.data.node_groups if not ng.library]
         self.assertEqual(local, [], "the file still stores some groups")
-        self.assertEqual(self.disk_groups(self.scene), {})
+        self.assertEqual(self.disk_groups(self.source), {})
 
     def test_the_source_links_the_library(self):
         self.migrate()
 
-        self.assertEqual(self.disk_libraries(self.scene), {str(self.lib.resolve())})
+        self.assertEqual(self.disk_libraries(self.source), {str(self.lib.resolve())})
 
     def test_the_source_keeps_its_objects(self):
         self.migrate()
-        self.open_scene()
+        self.open_source()
 
         self.assertIn("Driven", bpy.data.objects)
         self.assertIn("Plain", bpy.data.objects)
 
     def test_the_group_nodes_resolve_from_the_library(self):
         self.migrate()
-        self.open_scene()
+        self.open_source()
 
         top = bpy.data.node_groups["TopGroup"]
         self.assertIsNotNone(top.library, "the group is still local to the file")
@@ -172,7 +170,7 @@ class TestSourceFile(MigrationTestCase):
 
     def test_the_modifier_keeps_its_node_group(self):
         self.migrate()
-        self.open_scene()
+        self.open_source()
 
         modifier = bpy.data.objects["Driven"].modifiers["Geometry Nodes"]
         self.assertIsNotNone(modifier.node_group)
@@ -181,7 +179,7 @@ class TestSourceFile(MigrationTestCase):
 
     def test_the_material_group_node_keeps_its_tree(self):
         self.migrate()
-        self.open_scene()
+        self.open_source()
 
         material = bpy.data.materials["Shader"]
         group_nodes = [n for n in material.node_tree.nodes if n.type == "GROUP"]
@@ -194,16 +192,16 @@ class TestRepeatedRuns(MigrationTestCase):
     def test_a_second_run_changes_nothing(self):
         self.migrate()
         lib_before = self.disk_groups(self.lib)
-        scene_before = self.disk_groups(self.scene)
+        source_before = self.disk_groups(self.source)
 
-        self.assertTrue(migrate_file_to_lib(self.scene, self.lib))
+        self.assertTrue(migrate_file_to_lib(self.source, self.lib))
 
         self.assertEqual(self.disk_groups(self.lib), lib_before)
-        self.assertEqual(self.disk_groups(self.scene), scene_before)
+        self.assertEqual(self.disk_groups(self.source), source_before)
 
     def test_a_file_without_local_groups_does_nothing(self):
         """Nothing to move must not create an empty library either."""
-        empty = self.tmpdir / f"{self.prefix} Scene empty.blend"
+        empty = self.tmpdir / f"{self.prefix} Main empty.blend"
         bpy.ops.wm.read_factory_settings(use_empty=True)
         bpy.ops.wm.save_as_mainfile(filepath=str(empty))
 
@@ -222,15 +220,15 @@ class TestRefusals(MigrationTestCase):
         bpy.ops.wm.save_as_mainfile(filepath=str(self.lib))
         lib_before = self.disk_groups(self.lib)
 
-        self.assertFalse(migrate_file_to_lib(self.scene, self.lib))
+        self.assertFalse(migrate_file_to_lib(self.source, self.lib))
 
         self.assertEqual(self.disk_groups(self.lib), lib_before)
         self.assertIn(
             "LeafGroup",
-            self.disk_groups(self.scene),
+            self.disk_groups(self.source),
             "the refused run wrote the source anyway",
         )
-        self.assertIsNone(self.disk_groups(self.scene)["LeafGroup"])
+        self.assertIsNone(self.disk_groups(self.source)["LeafGroup"])
 
     def test_a_missing_source_is_refused(self):
         self.assertFalse(migrate_file_to_lib(self.tmpdir / "no such file.blend"))
@@ -240,7 +238,7 @@ class TestRefusals(MigrationTestCase):
 
     def test_the_default_library_lives_where_the_preferences_point(self):
         """Called without a target, the library is the one the preferences name."""
-        self.assertTrue(migrate_file_to_lib(self.scene))
+        self.assertTrue(migrate_file_to_lib(self.source))
 
         self.assertEqual(preferences.lib_file_path().resolve(), self.lib.resolve())
         self.assertIn("LeafGroup", self.disk_groups(self.lib))
@@ -259,7 +257,7 @@ class TestSuffixedNames(MigrationTestCase):
     """
 
     def add_suffixed_pair(self) -> None:
-        self.open_scene()
+        self.open_source()
         for name, node in (
             ("Dup", "GeometryNodeSetPosition"),
             ("Dup.001", "GeometryNodeTransform"),
@@ -267,28 +265,28 @@ class TestSuffixedNames(MigrationTestCase):
             group = bpy.data.node_groups.new(name, "GeometryNodeTree")
             group.nodes.new(node)
             group.use_fake_user = True
-        bpy.ops.wm.save_as_mainfile(filepath=str(self.scene))
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.source))
 
     def test_the_pair_is_refused(self):
         self.add_suffixed_pair()
 
-        self.assertFalse(migrate_file_to_lib(self.scene, self.lib))
+        self.assertFalse(migrate_file_to_lib(self.source, self.lib))
 
     def test_nothing_is_written(self):
         self.add_suffixed_pair()
-        scene_before = self.disk_groups(self.scene)
+        source_before = self.disk_groups(self.source)
 
-        migrate_file_to_lib(self.scene, self.lib)
+        migrate_file_to_lib(self.source, self.lib)
 
         self.assertFalse(self.lib.exists(), "the refused run created the library")
-        self.assertEqual(self.disk_groups(self.scene), scene_before)
+        self.assertEqual(self.disk_groups(self.source), source_before)
 
     def test_the_message_names_the_pair_and_the_fix(self):
         self.add_suffixed_pair()
 
         output = io.StringIO()
         with redirect_stdout(output):
-            migrate_file_to_lib(self.scene, self.lib)
+            migrate_file_to_lib(self.source, self.lib)
 
         printed = output.getvalue()
         self.assertIn("'Dup' and 'Dup.001'", printed)
@@ -310,15 +308,16 @@ class TestDependencyAlreadyStored(MynTestCase):
     file cannot link a datablock from itself, so the copy arrives with the child
     dropped. The name is the only thing that survives the transfer, and
     re-pointing the copy at the library's own datablock is what keeps the group
-    usable. This is the level-1 case: level 0 was converted first.
+    usable. This is the ordinary case: the file was linked to the library long
+    before it is converted, so its dependencies are already stored.
     """
 
-    build_levels = False
+    build_project = False
 
     def setUp(self):
         super().setUp()
         self.lib = self.tmpdir / f"{self.prefix} NodeLib.blend"
-        self.scene = self.tmpdir / f"{self.prefix} Scene.blend"
+        self.source = self.tmpdir / f"{self.prefix} Main.blend"
 
         # The library already holds the primitive.
         bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -360,11 +359,11 @@ class TestDependencyAlreadyStored(MynTestCase):
         driven = bpy.data.objects.new("Driven", mesh)
         bpy.context.scene.collection.objects.link(driven)
         driven.modifiers.new("Geometry Nodes", "NODES").node_group = mid
-        bpy.ops.wm.save_as_mainfile(filepath=str(self.scene))
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.source))
 
     def migrate(self) -> None:
         self.assertTrue(
-            migrate_file_to_lib(self.scene, self.lib), "the migration failed"
+            migrate_file_to_lib(self.source, self.lib), "the migration failed"
         )
 
     def test_the_library_copy_keeps_its_child(self):
@@ -410,7 +409,7 @@ class TestDependencyAlreadyStored(MynTestCase):
 
     def test_the_source_resolves_through_the_library(self):
         self.migrate()
-        bpy.ops.wm.open_mainfile(filepath=str(self.scene))
+        bpy.ops.wm.open_mainfile(filepath=str(self.source))
 
         mid = bpy.data.node_groups["MidGroup"]
         self.assertIsNotNone(mid.library, "the group is still local to the file")
@@ -420,7 +419,7 @@ class TestDependencyAlreadyStored(MynTestCase):
 
     def test_the_modifier_still_drives_the_group(self):
         self.migrate()
-        bpy.ops.wm.open_mainfile(filepath=str(self.scene))
+        bpy.ops.wm.open_mainfile(filepath=str(self.source))
 
         modifier = bpy.data.objects["Driven"].modifiers["Geometry Nodes"]
         self.assertIsNotNone(modifier.node_group)
@@ -436,12 +435,12 @@ class TestViewerNode(MynTestCase):
     link used to refuse the whole run, which left the file unmigrated.
     """
 
-    build_levels = False
+    build_project = False
 
     def setUp(self):
         super().setUp()
         self.lib = self.tmpdir / f"{self.prefix} NodeLib.blend"
-        self.scene = self.tmpdir / f"{self.prefix} Scene.blend"
+        self.source = self.tmpdir / f"{self.prefix} Main.blend"
 
         # The library already holds the primitive, so the group node in the file
         # reaches it through a link and loses its child on the way in.
@@ -476,11 +475,11 @@ class TestViewerNode(MynTestCase):
         viewer = mid.nodes.new("GeometryNodeViewer")
         mid.links.new(node.outputs[0], viewer.inputs[0])
         mid.use_fake_user = True
-        bpy.ops.wm.save_as_mainfile(filepath=str(self.scene))
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.source))
 
     def test_the_viewer_does_not_stop_the_run(self):
         self.assertTrue(
-            migrate_file_to_lib(self.scene, self.lib), "the migration failed"
+            migrate_file_to_lib(self.source, self.lib), "the migration failed"
         )
         bpy.ops.wm.open_mainfile(filepath=str(self.lib))
 
@@ -493,7 +492,7 @@ class TestViewerNode(MynTestCase):
     def test_the_other_noodles_are_still_made_again(self):
         """Leaving the Viewer out must not switch the re-wiring off."""
         self.assertTrue(
-            migrate_file_to_lib(self.scene, self.lib), "the migration failed"
+            migrate_file_to_lib(self.source, self.lib), "the migration failed"
         )
         bpy.ops.wm.open_mainfile(filepath=str(self.lib))
 
@@ -519,12 +518,12 @@ class TestMultiInputOrder(MynTestCase):
     it lose their child and are wired again, a plain node beside them does not.
     """
 
-    build_levels = False
+    build_project = False
 
     def setUp(self):
         super().setUp()
         self.lib = self.tmpdir / f"{self.prefix} NodeLib.blend"
-        self.scene = self.tmpdir / f"{self.prefix} Scene.blend"
+        self.source = self.tmpdir / f"{self.prefix} Main.blend"
 
         # The library already holds the primitive, so every group node in the
         # file reaches it through a link and loses its child on the way in.
@@ -598,11 +597,11 @@ class TestMultiInputOrder(MynTestCase):
         bpy.context.scene.collection.objects.link(driven)
         driven.modifiers.new("Geometry Nodes", "NODES").node_group = mid
 
-        bpy.ops.wm.save_as_mainfile(filepath=str(self.scene))
+        bpy.ops.wm.save_as_mainfile(filepath=str(self.source))
 
     def migrate(self) -> None:
         self.assertTrue(
-            migrate_file_to_lib(self.scene, self.lib), "the migration failed"
+            migrate_file_to_lib(self.source, self.lib), "the migration failed"
         )
 
     def test_a_plain_link_beside_rebuilt_ones_keeps_its_place(self):
@@ -629,7 +628,7 @@ class TestMultiInputOrder(MynTestCase):
     def test_the_converted_file_keeps_the_order(self):
         """The handover only moves the users onto the link, so the order stays."""
         self.migrate()
-        bpy.ops.wm.open_mainfile(filepath=str(self.scene))
+        bpy.ops.wm.open_mainfile(filepath=str(self.source))
 
         mid = bpy.data.node_groups["MidGroup"]
         self.assertEqual(
@@ -648,11 +647,11 @@ class TestAdoption(MigrationTestCase):
 
     def setUp(self):
         super().setUp()
-        # A library that already uses LeafGroup, linked from the scene it will
+        # A library that already uses LeafGroup, linked from the file it will
         # end up storing: the case the conversion has to recognise as its own.
         bpy.ops.wm.read_factory_settings(use_empty=True)
         with bpy.data.libraries.load(
-            str(self.scene), link=True, relative=True
+            str(self.source), link=True, relative=True
         ) as (_, data_to):
             data_to.node_groups = ["LeafGroup"]
         wrapper = bpy.data.node_groups.new("Wrapper", "GeometryNodeTree")
@@ -686,9 +685,9 @@ class TestAdoption(MigrationTestCase):
 
     def test_the_converted_file_links_the_library(self):
         self.migrate()
-        self.open_scene()
+        self.open_source()
 
-        self.assertEqual(self.disk_libraries(self.scene), {str(self.lib.resolve())})
+        self.assertEqual(self.disk_libraries(self.source), {str(self.lib.resolve())})
         leaf = bpy.data.node_groups["LeafGroup"]
         self.assertIsNotNone(leaf.library, "the group is still local to the file")
 
@@ -704,33 +703,33 @@ class TestFollowers(MigrationTestCase):
 
     def setUp(self):
         super().setUp()
-        self.follower = build_fixtures.build_follower(self.scene, self.prefix)[
-            "follower"
-        ]
+        self.user = build_fixtures.build_user(
+            self.source, ["TopGroup", "ShaderGroup"], self.prefix
+        )
 
-    def open_follower(self) -> None:
-        bpy.ops.wm.open_mainfile(filepath=str(self.follower))
+    def open_user(self) -> None:
+        bpy.ops.wm.open_mainfile(filepath=str(self.user))
 
-    def test_the_follower_links_the_library(self):
+    def test_the_user_file_links_the_library(self):
         self.migrate()
 
         self.assertEqual(
-            self.disk_libraries(self.follower), {str(self.lib.resolve())}
+            self.disk_libraries(self.user), {str(self.lib.resolve())}
         )
 
-    def test_the_follower_stops_linking_the_converted_file(self):
+    def test_the_user_file_stops_linking_the_converted_file(self):
         self.migrate()
 
         self.assertNotIn(
-            str(self.scene.resolve()), self.disk_libraries(self.follower)
+            str(self.source.resolve()), self.disk_libraries(self.user)
         )
 
     def test_the_modifier_keeps_its_node_group(self):
         self.migrate()
-        self.open_follower()
+        self.open_user()
 
-        modifier = bpy.data.objects["FollowerDriven"].modifiers["Geometry Nodes"]
-        self.assertIsNotNone(modifier.node_group, "the follower lost its group")
+        modifier = bpy.data.objects["UserDriven"].modifiers["Geometry Nodes"]
+        self.assertIsNotNone(modifier.node_group, "the file lost its group")
         self.assertEqual(modifier.node_group.name, "TopGroup")
         self.assertEqual(
             bpy.path.abspath(modifier.node_group.library.filepath),
@@ -739,22 +738,22 @@ class TestFollowers(MigrationTestCase):
 
     def test_the_material_group_node_keeps_its_tree(self):
         self.migrate()
-        self.open_follower()
+        self.open_user()
 
-        material = bpy.data.materials["FollowerShader"]
+        material = bpy.data.materials["UserShader"]
         group_nodes = [n for n in material.node_tree.nodes if n.type == "GROUP"]
         self.assertEqual(len(group_nodes), 1)
         self.assertIsNotNone(group_nodes[0].node_tree)
         self.assertEqual(group_nodes[0].node_tree.name, "ShaderGroup")
         self.assertIsNotNone(group_nodes[0].node_tree.library)
 
-    def test_the_chain_inside_the_follower_resolves(self):
+    def test_the_chain_inside_the_user_file_resolves(self):
         """The group it links uses another group: both have to arrive."""
         self.migrate()
-        self.open_follower()
+        self.open_user()
 
         node = bpy.data.node_groups["TopGroup"].nodes["MidGroupNode"]
-        self.assertIsNotNone(node.node_tree, "the follower's chain broke")
+        self.assertIsNotNone(node.node_tree, "the chain broke")
         self.assertEqual(node.node_tree.name, "MidGroup")
 
     def test_a_file_holding_its_own_copy_is_left_alone(self):
@@ -767,7 +766,7 @@ class TestFollowers(MigrationTestCase):
         other = self.tmpdir / f"{self.prefix} Local.blend"
         bpy.ops.wm.read_factory_settings(use_empty=True)
         with bpy.data.libraries.load(
-            str(self.scene), link=True, relative=True
+            str(self.source), link=True, relative=True
         ) as (_, data_to):
             data_to.node_groups = ["ShaderGroup"]
         # A linked group nothing uses is dropped on save, and this file has to
@@ -787,9 +786,9 @@ class TestFollowers(MigrationTestCase):
         mine.use_fake_user = True
         mine.nodes.new("GeometryNodeSetPosition").name = "MineOnly"
         bpy.ops.wm.save_as_mainfile(filepath=str(other))
-        # The migration never rewrites the file the session has open: the scene
-        # is the one it converts, so the scene is what stays open.
-        self.open_scene()
+        # The migration never rewrites the file the session has open: that file
+        # is the one it converts, so it is what stays open.
+        self.open_source()
 
         self.migrate()
 
@@ -806,7 +805,7 @@ class TestFollowers(MigrationTestCase):
 
 
 class TestRegistration(MynTestCase):
-    build_levels = False
+    build_project = False
 
     def test_the_operator_is_registered(self):
         from move_yo_node import migration

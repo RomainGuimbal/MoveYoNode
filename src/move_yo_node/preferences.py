@@ -18,11 +18,11 @@ import bpy
 
 ADDON_ID = __package__ or "move_yo_node"
 
-# Default file naming convention: "<prefix> Level <n>.blend"
+# Default file naming convention: "<prefix> NodeLib.blend" stores the groups,
+# every other "<prefix> <name>.blend" links the ones it uses.
 DEFAULT_FILE_PREFIX = "SP"
-DEFAULT_FILE_SUFFIX = "Level"
 
-# The single node library that replaces the level files: "<prefix> NodeLib.blend"
+# The node library the whole project links its groups from.
 LIB_FILE_WORD = "NodeLib"
 
 
@@ -32,7 +32,6 @@ class Settings:
 
     project_directory: str = ""
     file_prefix: str = DEFAULT_FILE_PREFIX
-    file_suffix: str = DEFAULT_FILE_SUFFIX
 
 
 _settings = Settings()
@@ -44,7 +43,6 @@ def settings() -> Settings:
     if prefs is not None:
         _settings.project_directory = prefs.project_directory
         _settings.file_prefix = prefs.file_prefix
-        _settings.file_suffix = prefs.file_suffix
     return _settings
 
 
@@ -61,7 +59,7 @@ class MYN_AddonPreferences(bpy.types.AddonPreferences):
     project_directory: bpy.props.StringProperty(
         name="Project Directory",
         description=(
-            "Folder containing the level .blend files. "
+            "Folder containing the .blend files of the project. "
             "Leave empty to use the folder of the current .blend file"
         ),
         default="",
@@ -70,27 +68,19 @@ class MYN_AddonPreferences(bpy.types.AddonPreferences):
 
     file_prefix: bpy.props.StringProperty(
         name="File Prefix",
-        description="Prefix of the level files, e.g. 'SP' for 'SP Level 0.blend'",
+        description="Prefix of the project files, e.g. 'SP' for 'SP NodeLib.blend'",
         default=DEFAULT_FILE_PREFIX,
-    )
-
-    file_suffix: bpy.props.StringProperty(
-        name="Level Word",
-        description="Word between the prefix and the level number",
-        default=DEFAULT_FILE_SUFFIX,
     )
 
     def draw(self, context):
         layout = self.layout
         col = layout.column()
         col.prop(self, "project_directory")
-        row = col.row(align=True)
-        row.prop(self, "file_prefix")
-        row.prop(self, "file_suffix")
+        col.prop(self, "file_prefix")
 
 
 def project_directory(context=None):
-    """Resolve the folder holding the level files.
+    """Resolve the folder holding the project files.
 
     Falls back to the current .blend file's folder when the preference is empty,
     which is the common case for a project opened from its own directory.
@@ -111,10 +101,6 @@ def file_prefix(context=None) -> str:
     return settings().file_prefix
 
 
-def file_suffix(context=None) -> str:
-    return settings().file_suffix
-
-
 def blender_binary() -> str:
     """Blender used for background work: the one this session already runs on.
 
@@ -125,25 +111,12 @@ def blender_binary() -> str:
     return bpy.app.binary_path
 
 
-def level_file_path(level: int, context=None):
-    """Path of the .blend file that stores node groups of the given level."""
-    name = f"{file_prefix(context)} {file_suffix(context)} {level}.blend"
-    return project_directory(context) / name
-
-
-def level_file_glob(context=None) -> str:
-    """Glob pattern matching every level file in the project directory."""
-    return f"{file_prefix(context)} {file_suffix(context)} *.blend"
-
-
 def lib_file_path(context=None):
     """Path of the single node library file.
 
-    The library replaces the level files once a project has been converted: it
-    stores every node group, and every other .blend links the groups it uses
-    from it. Its name follows the prefix preference, so a project keeps one
-    naming rule; the level word does not apply, which is also what keeps
-    ``find_level_from_path`` from mistaking it for a level file.
+    The library stores every node group of the project, and every other .blend
+    links the groups it uses from it. Its name follows the prefix preference, so
+    a project keeps one naming rule.
     """
     return project_directory(context) / f"{file_prefix(context)} {LIB_FILE_WORD}.blend"
 

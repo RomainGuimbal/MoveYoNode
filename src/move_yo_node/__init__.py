@@ -1,15 +1,13 @@
-"""move_yo_node — manage node groups across a hierarchy of level .blend files.
+"""move_yo_node — manage the node groups of a project of .blend files.
 
-Level 0 holds the most primitive node groups; higher levels link from lower
-ones. Moving a node group to level N means: store it in "<prefix> Level N.blend"
-and relink every file that used it.
+One file, "<prefix> NodeLib.blend", stores the project's node groups; every
+other .blend links the groups it uses from there. Moving a node group means:
+store it in that library and relink every file that referenced it.
 """
 
-import glob
 import hashlib
 import json
 import os
-import re
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -30,28 +28,7 @@ def blue(text: str) -> str:
     return f"{BLUE}{text}{RESET}"
 
 
-# ─────────────────────────── LEVEL HELPERS ───────────────────────────────── #
-
-
-def find_level_from_path(path) -> int:
-    """Extract the level number from a level file path, or -1 if not one.
-
-    Works on both absolute paths and Blender's relative form ("//SP Level 0.blend").
-    """
-    if not path:
-        return -1
-    # Blender stores linked paths relative to the .blend ("//SP Level 0.blend").
-    # Path() treats a leading "//" as a UNC root on Windows, so strip it first.
-    text = str(path).replace("\\", "/")
-    if text.startswith("//"):
-        text = text[2:]
-    name = text.rsplit("/", 1)[-1]
-    prefix = re.escape(preferences.file_prefix())
-    suffix = re.escape(preferences.file_suffix())
-    match = re.search(rf"{prefix} {suffix} (\d+)\.blend$", name)
-    if match:
-        return int(match.group(1))
-    return -1
+# ─────────────────────────── FILE HELPERS ────────────────────────────────── #
 
 
 def resolve_library_path(ng: bpy.types.NodeTree) -> str | None:
@@ -59,61 +36,6 @@ def resolve_library_path(ng: bpy.types.NodeTree) -> str | None:
     if not ng.library:
         return None
     return bpy.path.abspath(ng.library.filepath)
-
-
-def dependency_level(dep: bpy.types.NodeTree) -> int:
-    """Level of a group that another group uses.
-
-    A dependency must already be stored in a level file. A group can only be
-    moved above groups that have a home of their own; anything else raises,
-    because a move would have to drag the dependency into the target as a
-    second local copy, at the wrong level and with two homes.
-    """
-    if not dep.library:
-        raise ValueError(f"'{dep.name}' must be sent to a lower level first")
-    level = find_level_from_path(resolve_library_path(dep))
-    if level == -1:
-        raise ValueError(
-            f"'{dep.name}' is linked from '{dep.library.filepath}', "
-            f"which is not a level file"
-        )
-    return level
-
-
-def node_group_level(ng: bpy.types.NodeTree) -> int:
-    """Level a node group must be stored at, given what it depends on.
-
-    A group must live strictly above every group it uses, so this is one above
-    its highest dependency. A dependency with no home yet is refused by
-    ``dependency_level`` instead of counting as level 0: the move keeps the
-    group's group nodes pointing at the files those dependencies live in, and
-    there is no such file for a group that is still local.
-    """
-    max_lvl = -1
-    for node in ng.nodes:
-        if node.type != "GROUP":
-            continue
-        if node.node_tree is None:
-            raise ValueError(f"'{ng.name}' has a group node without a node group")
-        max_lvl = max(max_lvl, dependency_level(node.node_tree))
-    return max_lvl + 1
-
-
-def get_level_from_ng(ng: bpy.types.NodeTree) -> int:
-    """Level a node group is currently stored at, or -1 if not linked."""
-    if ng.library:
-        return find_level_from_path(resolve_library_path(ng))
-    return -1
-
-
-# ─────────────────────────── FILE HELPERS ────────────────────────────────── #
-
-
-def level_files(context=None) -> list[Path]:
-    """Every level file in the project directory, sorted by level."""
-    pattern = preferences.level_file_glob(context)
-    files = [Path(f) for f in glob.glob(str(preferences.project_directory(context) / pattern))]
-    return sorted(files, key=lambda p: (find_level_from_path(p), p.name))
 
 
 def file_contains_node_group(filepath, ng_name: str) -> bool:
@@ -170,15 +92,16 @@ def _move_group_script(source_path, target_filepath, ng_name):
 
     1. The target stores the group. It is *appended*, not linked and made
        local afterwards: appending makes the named datablock local while
-       leaving the groups it uses linked where they already live, which is the
-       dependency relationship the level rule asks for. Forcing the whole chain
-       local and then dropping it (the earlier approach) leaves the group's own
-       group nodes pointing at nothing. When the target already links the
-       group, its group nodes use that link, so the append produces a second
-       datablock, the users are moved onto it and the link goes: the target
-       stores the group exactly once. An append also copies any dependency that
-       is still local in the source, so the target is checked for extra local
-       groups before it is saved and the stage refuses rather than write them.
+       leaving the groups it uses linked where they already live, which keeps
+       the moved group's own group nodes pointing at their own homes. Forcing
+       the whole chain local and then dropping it (the earlier approach) leaves
+       the group's own group nodes pointing at nothing. When the target already
+       links the group, its group nodes use that link, so the append produces a
+       second datablock, the users are moved onto it and the link goes: the
+       target stores the group exactly once. An append also copies any
+       dependency that is still local in the source, so the target is checked
+       for extra local groups before it is saved and the stage refuses rather
+       than write them.
     2. The old home hands its users over: the group is linked from the target
        first, so the users have something to be moved onto while the local copy
        is still alive, then ``user_remap`` runs, then the local copy is dropped
@@ -520,28 +443,7 @@ def _file_index(path):
     return stored, linked
 
 
-def candidate_files(above_level=None, context=None) -> list[Path]:
-    """The project files that could reference a group stored at `above_level`.
-
-    A file below the group's own level cannot link it: the level rule lets a
-    file link only groups stored below it. Those files are therefore not read
-    at all, which is most of a folder when the group sits high up. Files at the
-    group's own level are kept, and so is anything whose name carries no level:
-    a project that breaks the level rule must not lose a follower.
-    """
-    files = all_blend_files(context)
-    if above_level is None:
-        return files
-
-    candidates = []
-    for f in files:
-        level = find_level_from_path(f.name)
-        if level == -1 or level >= above_level:
-            candidates.append(f)
-    return candidates
-
-
-def group_references(context=None, above_level=None) -> dict[str, set[Path]]:
+def group_references(context=None) -> dict[str, set[Path]]:
     """Map every node group name to the files that reference it.
 
     One pass over the project directory: each file is parsed once to read both
@@ -549,10 +451,6 @@ def group_references(context=None, above_level=None) -> dict[str, set[Path]]:
     which stores the group counts as a reference, because that is how a linked
     node group appears on disk. Used by moves and renames to avoid re-reading
     the same .blend for every operation.
-
-    `above_level` narrows the pass to the files that could possibly reference a
-    group stored at that level, which is what keeps a large project cheap; see
-    ``candidate_files``.
 
     Files that cannot be read are reported under the ``UNREADABLE`` key so the
     caller can keep them in the run instead of silently dropping their links.
@@ -566,7 +464,7 @@ def group_references(context=None, above_level=None) -> dict[str, set[Path]]:
         _load_index(directory)
         _index_folder = directory
 
-    files = candidate_files(above_level, context)
+    files = all_blend_files(context)
 
     def read(path):
         try:
@@ -611,18 +509,18 @@ def group_references(context=None, above_level=None) -> dict[str, set[Path]]:
     return refs
 
 
-def referencing_files(ng_name: str, context=None, above_level=None) -> set[Path]:
+def referencing_files(ng_name: str, context=None) -> set[Path]:
     """Files that reference `ng_name`, including any that could not be read."""
-    refs = group_references(context, above_level)
+    refs = group_references(context)
     return refs.get(ng_name, set()) | refs.get(UNREADABLE, set())
 
 
 def remap_in_followers(parent_file, ng_name, previous_file=None, files=None):
     """Relink every other file that references the group to its new location.
 
-    A moved group is followed by all of its users, wherever they live: the
-    files are not limited by level, because a file at any level may link the
-    group and every one of those links must point at the new home.
+    A moved group is followed by all of its users, wherever they live: every
+    file that referenced the group must end up pointing at the new home, or the
+    group nodes it feeds come back without a tree.
 
     `files` is the list gathered before the move, when the old location still
     existed. Passing it avoids re-reading the directory after the group has
@@ -650,29 +548,29 @@ def remap_in_followers(parent_file, ng_name, previous_file=None, files=None):
     )
 
 
-def move_ng_to_level_file(ng_name: str, level) -> bool:
-    """Move a node group into the level file for `level`.
+def move_ng_to_lib(ng_name: str) -> bool:
+    """Move a node group into the node library file.
 
     A move takes the group *out* of the file that stored it: that file ends up
-    linking the group from its new home, and every other file that referenced
+    linking the group from the library, and every other file that referenced
     the group is repointed too. Storing a group where it already lives is
-    refused rather than performed twice, because a second copy in the target
-    file is a duplicate nobody asked for.
+    refused rather than performed twice, because a second copy in the library
+    is a duplicate nobody asked for.
 
-    Both cases run the same two steps, in this order: the target appends the
+    Both cases run the same two steps, in this order: the library appends the
     group, then the group's old home replaces its local copy with a link. The
     group is stored twice between the two saves, so a failure in the second
     step leaves both copies on disk instead of losing the only one.
 
     A move is refused when it cannot keep the group's dependencies where they
-    are: each dependency has to be stored in a level file below the target
-    already. Appending a group copies any dependency that is still local in its
-    source, so a move allowed past this check would leave the dependency stored
-    twice — at its old level and again inside the target — with every group node
-    of the moved group pointing at the copy instead of at its own home.
+    are. The library is the last file of the chain, so it links no group: a
+    group node inside the moved group whose child is not stored in a file would
+    be copied into the library along with it, and the child would then live in
+    two places — its own file and inside the library — with the group node
+    pointing at the copy. Such a child is named and the move refused before
+    anything is written.
     """
-    target_filepath = preferences.level_file_path(level)
-    target = Path(target_filepath).resolve()
+    target = preferences.lib_file_path().resolve()
 
     moved_ng = bpy.data.node_groups.get(ng_name)
     if moved_ng is None:
@@ -690,29 +588,31 @@ def move_ng_to_level_file(ng_name: str, level) -> bool:
         print(f"{RED}[Move] {ng_name} is already stored in {target.name}{RESET}")
         return False
 
-    # The group keeps using the tree each dependency lives in; a dependency
-    # that is not stored below the target has no such tree to keep, so the move
-    # is refused before anything is written.
-    try:
-        required = node_group_level(moved_ng)
-    except ValueError as exc:
-        print(f"{RED}[Move] {ng_name}: {exc}{RESET}")
-        return False
-    if level < required:
-        print(
-            f"{RED}[Move] {ng_name} needs level {required} or above: "
-            f"it uses a group stored at level {required - 1}{RESET}"
-        )
-        return False
+    # The moved group keeps using the tree each dependency lives in; a
+    # dependency that is not stored in a file at all has no such tree to keep,
+    # so the move is refused before anything is written.
+    for node in moved_ng.nodes:
+        if node.type != "GROUP":
+            continue
+        child = node.node_tree
+        if child is None:
+            print(
+                f"{RED}[Move] {ng_name}: '{node.name}' points at no group{RESET}"
+            )
+            return False
+        if child.library is None:
+            print(
+                f"{RED}[Move] {ng_name}: '{node.name}' uses '{child.name}', "
+                f"which is not stored in any file{RESET}"
+            )
+            return False
 
     # Everything that referenced the group, gathered while the old location
     # still exists. The home, the current file and the target are handled on
-    # their own below. The scan is narrowed by the level the group leaves, not
-    # by the level it goes to: only files above the old home can link it, and
-    # files between the two levels are exactly the ones that must follow.
+    # their own below.
     followers = [
         f
-        for f in referencing_files(ng_name, above_level=find_level_from_path(home.name))
+        for f in referencing_files(ng_name)
         if f.resolve() not in (home, current, target)
     ]
 
@@ -778,8 +678,8 @@ def _rename_group_script(filepath, old_name: str, new_name: str) -> str:
 def remap_name_in_files(ng_name: str, new_name: str, parent_file: str, files=None):
     """Rename a node group in every file that references it, apart from `parent_file`.
 
-    Like a move, a rename must be followed by every user: the files are not
-    filtered by level, because a file at any level may link the group.
+    Like a move, a rename must be followed by every user: any file in the
+    project may link the group.
 
     `files` is the list gathered before the rename, when the old name still
     existed. Passing it avoids re-reading the directory after the home has
@@ -822,11 +722,9 @@ def rename_node_group(ng_name: str, new_name: str, parent_file: str) -> bool:
         print(f"{RED}[Rename] {ng_name} is not stored in {parent_file}{RESET}")
         return False
 
-    # Narrowed by the level the group is stored at, for the same reason a move
-    # is: a file below it cannot link the group.
     followers = [
         f
-        for f in referencing_files(ng_name, above_level=find_level_from_path(home.name))
+        for f in referencing_files(ng_name)
         if f.resolve() not in (home, current)
     ]
 
@@ -872,11 +770,8 @@ def _set_cursor(mode: str) -> None:
 class MYN_OT_move_node_group(bpy.types.Operator):
     bl_idname = "node.myn_move_node_group"
     bl_label = "MYN - Move Node Group"
+    bl_description = "Move the selected group into the node library file"
     bl_options = {"REGISTER", "UNDO"}
-
-    level: bpy.props.IntProperty(
-        name="Dependency Level", description="", default=0, min=0
-    )
 
     ng = None
 
@@ -887,7 +782,7 @@ class MYN_OT_move_node_group(bpy.types.Operator):
     def execute(self, context):
         _set_cursor("WAIT")
         try:
-            ok = move_ng_to_level_file(self.ng.name, self.level)
+            ok = move_ng_to_lib(self.ng.name)
         finally:
             _set_cursor("DEFAULT")
         if ok:
@@ -896,21 +791,13 @@ class MYN_OT_move_node_group(bpy.types.Operator):
             self.report({"ERROR"}, "Node group move failed")
         return {"FINISHED"}
 
-    def draw(self, context):
-        self.layout.label(text=f"Detected Level: {self.level}")
-
     def invoke(self, context, event):
         node = context.space_data.edit_tree.nodes.active
         if node is None or node.type != "GROUP" or node.node_tree is None:
             self.report({"ERROR"}, "Select a group node first")
             return {"CANCELLED"}
         self.ng = node.node_tree
-        try:
-            self.level = node_group_level(self.ng)
-        except ValueError as e:
-            self.report({"ERROR"}, str(e))
-            return {"CANCELLED"}
-        return context.window_manager.invoke_props_dialog(self)
+        return self.execute(context)
 
 
 class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):

@@ -52,7 +52,7 @@ class IndexTestCase(MynTestCase):
         return move_yo_node._index_path(self.project())
 
     def project_paths(self) -> set[Path]:
-        return {path.resolve() for path in self.paths.values()}
+        return {path.resolve() for path in (self.lib, self.main)}
 
     def cached_paths(self) -> set[Path]:
         return {path.resolve() for path in move_yo_node._index_cache}
@@ -60,64 +60,62 @@ class IndexTestCase(MynTestCase):
 
 class TestFastScan(IndexTestCase):
     def test_agrees_with_bat_on_every_file(self):
-        for level, path in self.paths.items():
-            with self.subTest(level=level):
+        for path in (self.lib, self.main):
+            with self.subTest(path=path.name):
                 self.assertEqual(fast_scan.read_summary(path), bat_summary(path))
 
-    def test_reads_stored_names_of_level_zero(self):
-        stored, linked = fast_scan.read_summary(self.paths[0])
-        self.assertEqual(stored, {"BaseGroup", "LeafGroup"})
+    def test_reads_stored_names_of_the_library(self):
+        stored, linked = fast_scan.read_summary(self.lib)
+        self.assertEqual(stored, {"BaseGroup", "LeafGroup", "MidGroup", "TopGroup"})
         self.assertEqual(linked, set())
 
-    def test_reads_library_of_level_one(self):
-        stored, linked = fast_scan.read_summary(self.paths[1])
-        self.assertEqual(stored, {"MidGroup"})
-        self.assertEqual({path.name for path in linked}, {self.paths[0].name})
+    def test_reads_the_library_a_project_file_links(self):
+        stored, linked = fast_scan.read_summary(self.main)
+        self.assertEqual(stored, {"LocalGroup"})
+        self.assertEqual({path.name for path in linked}, {self.lib.name})
 
     def test_resolves_a_relative_library_path(self):
-        _, linked = fast_scan.read_summary(self.paths[1])
-        self.assertEqual(
-            {path.resolve() for path in linked}, {self.paths[0].resolve()}
-        )
+        _, linked = fast_scan.read_summary(self.main)
+        self.assertEqual({path.resolve() for path in linked}, {self.lib.resolve()})
 
     def test_unreadable_file_is_refused(self):
-        bogus = self.tmpdir / "SP Level 9.blend"
+        bogus = self.tmpdir / "SP Broken.blend"
         bogus.write_bytes(b"not a blend file")
         self.assertIsNone(fast_scan.read_summary(bogus))
 
     def test_truncated_file_is_refused(self):
         """A half-written .blend must not be reported as storing nothing."""
-        truncated = self.tmpdir / "SP Level 8.blend"
-        truncated.write_bytes(self.paths[1].read_bytes()[:100])
+        truncated = self.tmpdir / "SP Truncated.blend"
+        truncated.write_bytes(self.lib.read_bytes()[:100])
         self.assertIsNone(fast_scan.read_summary(truncated))
 
     def test_one_layout_covers_every_file_of_a_build(self):
-        for path in self.paths.values():
+        for path in (self.lib, self.main):
             fast_scan.read_summary(path)
         self.assertEqual(len(fast_scan._layouts), 1)
 
 
 class TestFileIndex(IndexTestCase):
     def test_reads_a_file_once(self):
-        move_yo_node._file_index(self.paths[0])
+        move_yo_node._file_index(self.lib)
 
         calls = []
         original = fast_scan.read_summary
         fast_scan.read_summary = lambda path: calls.append(path) or original(path)
         self.addCleanup(setattr, fast_scan, "read_summary", original)
 
-        stored, _ = move_yo_node._file_index(self.paths[0])
-        self.assertEqual(stored, {"BaseGroup", "LeafGroup"})
+        stored, _ = move_yo_node._file_index(self.lib)
+        self.assertEqual(stored, {"BaseGroup", "LeafGroup", "MidGroup", "TopGroup"})
         self.assertEqual(calls, [])
 
     def test_rewritten_file_is_read_again(self):
-        move_yo_node._file_index(self.paths[0])
+        move_yo_node._file_index(self.lib)
 
         bpy.ops.wm.read_factory_settings(use_empty=True)
         build_fixtures._new_group("OnlyGroup")
-        build_fixtures._save(self.paths[0])
+        build_fixtures._save(self.lib)
 
-        stored, _ = move_yo_node._file_index(self.paths[0])
+        stored, _ = move_yo_node._file_index(self.lib)
         self.assertEqual(stored, {"OnlyGroup"})
 
     def test_saved_index_is_loaded_by_a_later_session(self):
@@ -126,20 +124,17 @@ class TestFileIndex(IndexTestCase):
 
         move_yo_node._index_cache.clear()
         move_yo_node._load_index(self.project())
-        self.assertEqual(
-            {path.resolve() for path in move_yo_node._index_cache},
-            self.project_paths(),
-        )
+        self.assertEqual(self.cached_paths(), self.project_paths())
 
     def test_index_entry_is_dropped_when_the_file_changes(self):
         move_yo_node.group_references()
-        with open(self.paths[0], "ab") as handle:
+        with open(self.lib, "ab") as handle:
             handle.write(b"\0")
 
         move_yo_node._index_cache.clear()
         move_yo_node._load_index(self.project())
-        self.assertNotIn(self.paths[0].resolve(), self.cached_paths())
-        self.assertEqual(len(self.cached_paths()), 3)
+        self.assertNotIn(self.lib.resolve(), self.cached_paths())
+        self.assertEqual(len(self.cached_paths()), 1)
 
     def test_index_of_another_folder_is_ignored(self):
         move_yo_node.group_references()
@@ -151,39 +146,24 @@ class TestFileIndex(IndexTestCase):
 
 class TestReferenceIndex(IndexTestCase):
     def test_every_file_that_references_a_group_is_reported(self):
-        # Level 2 links the file that stores MidGroup; level 3 links level 2,
-        # which stores its own group, so it does not reference MidGroup
-        # directly — its link resolves through level 2's library.
-        refs = move_yo_node.group_references(above_level=0)
+        # The library stores TopGroup and MidGroup uses it; the project file
+        # links that library, so both files reference the name.
+        refs = move_yo_node.group_references()
         self.assertEqual(
-            {path.name for path in refs["MidGroup"]},
-            {self.paths[1].name, self.paths[2].name},
+            {path.name for path in refs["TopGroup"]},
+            {self.lib.name, self.main.name},
         )
 
-    def test_candidate_files_skip_levels_below_the_group(self):
-        names = {path.name for path in move_yo_node.candidate_files(above_level=2)}
-        self.assertNotIn(self.paths[0].name, names)
-        self.assertNotIn(self.paths[1].name, names)
-        self.assertIn(self.paths[2].name, names)
-        self.assertIn(self.paths[3].name, names)
-
-    def test_narrowing_does_not_drop_a_follower_above_the_group(self):
-        # Narrowing to the group's own level keeps every file that can link it.
-        refs = move_yo_node.group_references(above_level=1)
+    def test_a_file_that_links_a_group_of_another_file_references_it(self):
+        user = build_fixtures.build_user(self.main, ["LocalGroup"])
+        refs = move_yo_node.group_references()
         self.assertEqual(
-            {path.name for path in refs["MidGroup"]},
-            {self.paths[1].name, self.paths[2].name},
+            {path.name for path in refs["LocalGroup"]},
+            {self.main.name, user.name},
         )
-
-    def test_candidate_files_keep_a_file_without_a_level(self):
-        stray = self.tmpdir / "SP Assets.blend"
-        stray.write_bytes(self.paths[0].read_bytes())
-        self.addCleanup(stray.unlink)
-        names = {path.name for path in move_yo_node.candidate_files(above_level=2)}
-        self.assertIn(stray.name, names)
 
     def test_unreadable_file_is_reported_not_dropped(self):
-        broken = self.tmpdir / "SP Level 9.blend"
+        broken = self.tmpdir / "SP Broken.blend"
         broken.write_bytes(b"not a blend file")
 
         refs = move_yo_node.group_references()
@@ -192,5 +172,5 @@ class TestReferenceIndex(IndexTestCase):
         )
         self.assertIn(
             broken.name,
-            {path.name for path in move_yo_node.referencing_files("MidGroup")},
+            {path.name for path in move_yo_node.referencing_files("TopGroup")},
         )

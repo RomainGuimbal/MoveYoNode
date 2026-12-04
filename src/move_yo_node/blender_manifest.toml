@@ -3,7 +3,7 @@ schema_version = "1.0.0"
 id = "move_yo_node"
 version = "1.0.0"
 name = "Move yo' Node"
-tagline = "Organize complex node groups libraries split across files"
+tagline = "Keep every node group of a project in one linked library"
 maintainer = "Romain Guimbal"
 type = "add-on"
 

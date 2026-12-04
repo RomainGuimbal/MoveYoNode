@@ -20,7 +20,7 @@ def _add_group_node(parent, child, name):
 class TestFindUsers(MynTestCase):
     def setUp(self):
         super().setUp()
-        self.open_level(0)
+        self.open_file(self.lib)
         # A consumer group that uses BaseGroup and wires its output onward.
         self.consumer = bpy.data.node_groups.new("Consumer", "GeometryNodeTree")
         self.consumer.interface.new_socket(
@@ -85,14 +85,14 @@ class TestFindUsers(MynTestCase):
 
 class TestReportUsers(MynTestCase):
     def test_report_runs_without_error(self):
-        self.open_level(0)
+        self.open_file(self.lib)
         consumer = bpy.data.node_groups.new("Consumer", "GeometryNodeTree")
         _add_group_node(consumer, bpy.data.node_groups["BaseGroup"], "BaseNode")
         users = find_users("BaseGroup", 0, "OUTPUT")
         report_users(users, "BaseGroup", 0, "OUTPUT")
 
     def test_report_handles_empty_users(self):
-        self.open_level(0)
+        self.open_file(self.lib)
         report_users({}, "BaseGroup", 0, "OUTPUT")
 
 
@@ -102,7 +102,7 @@ class TestSocketNames(MynTestCase):
 
     def setUp(self):
         super().setUp()
-        self.open_level(0)
+        self.open_file(self.lib)
 
     def test_lists_each_side_in_interface_order(self):
         ng = bpy.data.node_groups.new("Sided", "GeometryNodeTree")
@@ -138,7 +138,7 @@ class TestFindUsersOperator(MynTestCase):
 
     def setUp(self):
         super().setUp()
-        self.open_level(0)
+        self.open_file(self.lib)
         consumer = bpy.data.node_groups.new("Consumer", "GeometryNodeTree")
         _add_group_node(consumer, bpy.data.node_groups["BaseGroup"], "BaseNode")
 

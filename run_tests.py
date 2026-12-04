@@ -2,7 +2,7 @@
 
 Usage:
     MYN_BLENDER=<blender executable> python run_tests.py             # run everything
-    MYN_BLENDER=<blender executable> python run_tests.py test_levels # run one module
+    MYN_BLENDER=<blender executable> python run_tests.py test_preferences # run one module
     MYN_BLENDER=<blender executable> python run_tests.py -v          # verbose
 
 MYN_BLENDER is required: this script never searches the filesystem for Blender.

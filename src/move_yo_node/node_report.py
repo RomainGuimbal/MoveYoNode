@@ -153,7 +153,7 @@ class MYN_OT_node_group_report(bpy.types.Operator):
         current_path = Path(bpy.data.filepath).resolve()
         folder = preferences.project_directory(context)
 
-        blend_files = sorted(folder.glob(preferences.level_file_glob(context)))
+        blend_files = sorted(folder.glob("*.blend"))
         results = [_analyze_blend_file(path, target_name) for path in blend_files]
 
         linked_files = [r for r in results if r.get("linked_target")]

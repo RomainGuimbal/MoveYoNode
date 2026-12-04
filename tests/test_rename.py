@@ -1,10 +1,9 @@
-"""Tests for renaming a node group across the level hierarchy."""
+"""Tests for renaming a node group across the project."""
 
 import bpy
 
 from move_yo_node import (
     file_contains_node_group,
-    get_level_from_ng,
     remap_name_in_files,
     rename_node_group,
 )
@@ -13,62 +12,62 @@ from tests import MynTestCase
 
 class TestRenameNodeGroup(MynTestCase):
     def test_rename_local_group(self):
-        self.open_level(0)
+        self.open_file(self.lib)
         self.assertTrue(rename_node_group("BaseGroup", "RenamedBase", bpy.data.filepath))
         self.assertIsNone(bpy.data.node_groups.get("BaseGroup"))
         self.assertIsNotNone(bpy.data.node_groups.get("RenamedBase"))
 
     def test_rename_rejects_empty_name(self):
-        self.open_level(0)
+        self.open_file(self.lib)
         self.assertFalse(rename_node_group("BaseGroup", "", bpy.data.filepath))
         self.assertIsNotNone(bpy.data.node_groups.get("BaseGroup"))
 
     def test_rename_rejects_same_name(self):
-        self.open_level(0)
+        self.open_file(self.lib)
         self.assertFalse(rename_node_group("BaseGroup", "BaseGroup", bpy.data.filepath))
 
     def test_rename_unknown_group_fails(self):
-        self.open_level(0)
+        self.open_file(self.lib)
         self.assertFalse(rename_node_group("NoSuchGroup", "Whatever", bpy.data.filepath))
 
     def test_rename_from_a_file_that_only_links_is_refused(self):
         """A file that merely links the group cannot be its rename target."""
-        self.open_level(1)
-        self.assertFalse(rename_node_group("BaseGroup", "RenamedBase", str(self.paths[1])))
-        self.assertIsNotNone(bpy.data.node_groups.get("BaseGroup"))
+        self.open_file(self.main)
+        self.assertFalse(rename_node_group("TopGroup", "RenamedTop", bpy.data.filepath))
+        self.assertIsNotNone(bpy.data.node_groups.get("TopGroup"))
 
-    def test_rename_updates_children_files(self):
-        """Renaming a group stored at level 0 must rename it in level 1 too."""
-        self.open_level(0)
-        self.assertTrue(rename_node_group("BaseGroup", "RenamedBase", str(self.paths[0])))
+    def test_rename_reaches_the_files_that_link_it(self):
+        """Renaming in the library must rename it in the file that links it too."""
+        self.open_file(self.lib)
+        self.assertTrue(rename_node_group("TopGroup", "RenamedTop", str(self.lib)))
 
-        self.open_level(1)
-        self.assertIsNotNone(bpy.data.node_groups.get("RenamedBase"))
-        self.assertIsNone(bpy.data.node_groups.get("BaseGroup"))
+        self.open_file(self.main)
+        self.assertIsNotNone(bpy.data.node_groups.get("RenamedTop"))
+        self.assertIsNone(bpy.data.node_groups.get("TopGroup"))
 
     def test_rename_keeps_group_node_connection(self):
         """The group node in the child must still point at a valid tree."""
-        self.open_level(0)
-        self.assertTrue(rename_node_group("BaseGroup", "RenamedBase", str(self.paths[0])))
+        self.open_file(self.lib)
+        self.assertTrue(rename_node_group("TopGroup", "RenamedTop", str(self.lib)))
 
-        self.open_level(1)
-        node = self.group_node("MidGroup", "BaseGroupNode")
+        self.open_file(self.main)
+        node = self.group_node("LocalGroup", "TopGroupNode")
         self.assertIsNotNone(node.node_tree)
-        self.assertEqual(node.node_tree.name, "RenamedBase")
+        self.assertEqual(node.node_tree.name, "RenamedTop")
 
 
 class TestRemapNameInFiles(MynTestCase):
     def test_remap_skips_current_file(self):
         """The current file is renamed by the caller, not by remap_name_in_files."""
-        self.open_level(0)
-        remap_name_in_files("BaseGroup", "RenamedBase", str(self.paths[0]))
-        # Level 0 is the current file, so it is untouched by the remap pass.
-        self.assertIsNotNone(bpy.data.node_groups.get("BaseGroup"))
+        self.open_file(self.lib)
+        remap_name_in_files("TopGroup", "RenamedTop", str(self.lib))
+        # The library is the current file, so it is untouched by the remap pass.
+        self.assertIsNotNone(bpy.data.node_groups.get("TopGroup"))
 
-    def test_remap_does_not_touch_lower_levels(self):
-        self.open_level(2)
-        remap_name_in_files("BaseGroup", "RenamedBase", str(self.paths[2]))
-        self.assertTrue(file_contains_node_group(self.paths[0], "BaseGroup"))
+    def test_remap_leaves_the_library_alone(self):
+        self.open_file(self.main)
+        remap_name_in_files("TopGroup", "RenamedTop", str(self.main))
+        self.assertTrue(file_contains_node_group(self.lib, "TopGroup"))
 
 
 class TestRenameOperator(MynTestCase):

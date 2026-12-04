@@ -2,8 +2,8 @@
 
 The addon imports bpy, so tests must run inside Blender. This module provides:
 
-  * ``MynTestCase`` — a unittest.TestCase that builds a fresh level hierarchy in
-    a temporary directory and points the addon preferences at it.
+  * ``MynTestCase`` — a unittest.TestCase that builds a fresh library-shaped
+    project in a temporary directory and points the addon preferences at it.
   * ``run_tests.py`` at the repo root — the entry point that launches Blender.
 
 Every Blender process started here uses ``--factory-startup`` so the user's
@@ -55,33 +55,30 @@ class MynTestCase(unittest.TestCase):
     """Base class giving each test an isolated project directory."""
 
     prefix = "SP"
-    suffix = "Level"
 
-    #: Whether ``setUp`` builds the four-level hierarchy. Tests about the
+    #: Whether ``setUp`` builds the library-shaped project. Tests about the
     #: single-library transition build their own files instead.
-    build_levels = True
+    build_project = True
 
     def setUp(self):
         ensure_registered()
         self.tmpdir = Path(tempfile.mkdtemp(prefix="myn_test_"))
         self.addCleanup(shutil.rmtree, self.tmpdir, True)
 
-        if self.build_levels:
-            self.fixtures = build_fixtures.build(self.tmpdir, self.prefix, self.suffix)
-            self.paths = self.fixtures["paths"]
+        if self.build_project:
+            self.fixtures = build_fixtures.build(self.tmpdir, self.prefix)
+            self.lib = self.fixtures["lib"]
+            self.main = self.fixtures["main"]
         else:
             self.fixtures = None
-            self.paths = {}
 
         cfg = preferences.settings()
         self._saved = {
             "project_directory": cfg.project_directory,
             "file_prefix": cfg.file_prefix,
-            "file_suffix": cfg.file_suffix,
         }
         cfg.project_directory = str(self.tmpdir)
         cfg.file_prefix = self.prefix
-        cfg.file_suffix = self.suffix
         self.addCleanup(self._restore_prefs)
 
     def _restore_prefs(self):
@@ -91,8 +88,8 @@ class MynTestCase(unittest.TestCase):
 
     # ── helpers ──────────────────────────────────────────────────────────
 
-    def open_level(self, level: int):
-        bpy.ops.wm.open_mainfile(filepath=str(self.paths[level]))
+    def open_file(self, path):
+        bpy.ops.wm.open_mainfile(filepath=str(path))
 
     def local_groups(self) -> set[str]:
         """Names of node groups stored locally in the open file."""
