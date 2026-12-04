@@ -100,7 +100,10 @@ What the user actually observes:
   library it enters, and carries the **Overwrite** tick whether or not the library
   already stores the name (§3.9).
 * **The panel** draws every operator of this section under the node editor's
-  `MYN` sidebar tab, each with its own label and nothing else: a button runs the
+  `MYN` sidebar tab, each as a button labelled for the sidebar rather than with
+  the operator's search-menu name: `Move to Lib`, `Rename`, `Push to Lib…`,
+  `Socket Users`, `Report`, then `Migrate File`, `Add Local Groups`, `Rename
+  Modifiers`, an ellipsis marking the ones that open a dialog. A button runs the
   same `poll` and `invoke` the search menu does. The five that read the selected
   group node are greyed out while none is selected, where the operator alone
   would report `Select a group node first` after the click (§3.10).
