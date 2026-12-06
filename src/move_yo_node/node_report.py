@@ -37,9 +37,8 @@ def _analyze_blend_file(path, target_name):
             "infos": [],
             "linked_target": False,
             "local_target": False,
-            "sources": [],
             "variants": [],
-            "warnings": [],
+            "matches": [],
         }
 
     target_lower = target_name.lower()
@@ -57,57 +56,36 @@ def _analyze_blend_file(path, target_name):
 
     variant_names = sorted({i["name"] for i in variant_entries})
 
-    # Build human-readable variant descriptions.
-    variant_descriptions = []
+    # One entry per group found, so a file holding two copies of the name reads
+    # as two lines instead of a sentence about duplicates.
+    matches = [
+        {
+            "kind": "exact",
+            "storage": "linked" if info["linked"] else "local",
+            "name": target_name,
+        }
+        for info in target_entries
+    ]
+
     for variant_name in variant_names:
         entries = [i for i in variant_entries if i["name"] == variant_name]
-        flags = []
-
+        storages = []
         if any(not i["linked"] for i in entries):
-            flags.append("local")
+            storages.append("local")
+        if any(i["linked"] for i in entries):
+            storages.append("linked")
+        for storage in storages:
+            matches.append(
+                {"kind": "similar", "storage": storage, "name": variant_name}
+            )
 
-        linked_libs = sorted(
-            {i["library"] for i in entries if i["linked"] and i["library"]}
+    matches.sort(
+        key=lambda match: (
+            match["kind"] != "exact",
+            match["name"],
+            match["storage"] != "local",
         )
-        if linked_libs:
-            flags.append("linked: " + ", ".join(linked_libs))
-
-        variant_descriptions.append(
-            f"{variant_name} ({'; '.join(flags) if flags else 'unknown'})"
-        )
-
-    warnings = []
-
-    if len(target_entries) > 1:
-        warnings.append(
-            f"target name appears {len(target_entries)} times "
-            f"(possible duplicate node groups)"
-        )
-
-    if local_targets and linked_targets:
-        warnings.append("both a local and a linked node group use the target name")
-    elif local_targets:
-        warnings.append(
-            "contains a local node group with the target name " "(not a linked copy)"
-        )
-
-    if len(linked_targets) > 1:
-        warnings.append(
-            f"target is linked {len(linked_targets)} times "
-            f"(possible duplicate links)"
-        )
-
-    if linked_targets and any(not i["library"] for i in linked_targets):
-        warnings.append(
-            "linked target found but its source library could not be resolved"
-        )
-
-    if variant_descriptions:
-        warnings.append(
-            "similar node group name(s): " + "; ".join(variant_descriptions)
-        )
-
-    sources = sorted({i["library"] or "<unresolved>" for i in linked_targets})
+    )
 
     return {
         "path": path,
@@ -116,10 +94,8 @@ def _analyze_blend_file(path, target_name):
         "infos": infos,
         "linked_target": bool(linked_targets),
         "local_target": bool(local_targets),
-        "sources": sources,
         "variants": variant_names,
-        "variant_descriptions": variant_descriptions,
-        "warnings": warnings,
+        "matches": matches,
     }
 
 
@@ -128,94 +104,85 @@ def _analyze_blend_file(path, target_name):
 # ---------------------------------------------------------------------------
 
 
-def build_report(target_name, folder, results, session_lines, current_path):
-    """Render a scan as Markdown, the form a comment node shows.
+def _entry_line(match, is_current):
+    """One matched group: ``- `exact` `local` `current session```."""
+    parts = [f"`{match['kind']}`", f"`{match['storage']}`"]
+    if match["kind"] == "similar":
+        name = match["name"]
+        parts.append(f'"{name}"')
+    if is_current:
+        parts.append("`current session`")
+    return "- " + " ".join(parts)
 
-    Rules and aligned columns are gone: the comment node renders Markdown in a
-    proportional font and wraps its own text, so headings, bold and backticks
-    carry the structure that padding used to.
+
+def _with_session(entries, session):
+    """Add the open file's own entry, which the scan cannot always see.
+
+    A linked group is not stored in the file that links it, so reading that
+    file's blocks finds nothing. The session knows the group is there and
+    whether it comes from a library, so its answer is used for the open file.
     """
-    linked_files = [r for r in results if r.get("linked_target")]
-    local_files = [r for r in results if r.get("local_target")]
-    warning_files = [r for r in results if r.get("warnings")]
-    error_files = [r for r in results if r.get("error")]
+    if not session["found"]:
+        return entries
 
-    current_result = next(
-        (r for r in results if r["path"] == current_path),
-        None,
-    )
-    current_links_target = bool(
-        current_result and current_result.get("linked_target")
-    )
+    storage = "linked" if session["library"] else "local"
+    if any(m["kind"] == "exact" and m["storage"] == storage for m in entries):
+        return entries
 
-    lines = [
-        "# MYN Node Group Report",
-        f"**{target_name}** - {len(results)} .blend file(s) scanned",
-        "",
-        f"Folder: `{folder}`",
-        "",
-        "## Current session",
-        *session_lines,
+    return [
+        {"kind": "exact", "storage": storage, "name": session["name"]},
+        *entries,
     ]
 
-    # Files that say nothing about the target are left out: a list where most
-    # headings carry no finding buries the ones that do. Their count is still in
-    # the header above.
-    files = []
+
+def build_report(target_name, results, current_path, session):
+    """Render a scan as Markdown, the form a comment node shows.
+
+    A heading per file, a bullet per group found in it, and a two-line summary.
+    Files that say nothing about the target are left out: a list where most
+    headings carry nothing buries the ones that do, and their count is still on
+    the second line.
+    """
+    lines = [
+        f'# "{target_name}"',
+        f"{len(results)} .blend file(s) scanned",
+    ]
+
+    linked_count = 0
+    similar_count = 0
+
     for result in results:
-        findings = []
+        is_current = result["path"] == current_path
 
         if result["error"]:
-            findings.append(f"**ERROR** {result['error']}")
-        else:
-            if result["linked_target"]:
-                if result["sources"]:
-                    for source in result["sources"]:
-                        findings.append(f"Links it -> `{source}`")
-                else:
-                    findings.append(
-                        "Links it, from a library that cannot be resolved"
-                    )
+            message = result["error"]
+            lines.extend(["", f"## {result['filename']}", f'- `error` "{message}"'])
+            continue
 
-            if result["local_target"]:
-                findings.append("Local copy of the target")
+        entries = result["matches"]
+        if is_current:
+            entries = _with_session(entries, session)
 
-            for description in result["variant_descriptions"]:
-                findings.append(f"Similar group: `{description}`")
+        if not entries:
+            continue
 
-            for warning in result["warnings"]:
-                findings.append(f"**WARNING** {warning}")
+        lines.extend(["", f"## {result['filename']}"])
+        for match in entries:
+            lines.append(_entry_line(match, is_current))
 
-        if findings:
-            files.extend(["", f"### {result['filename']}", *findings])
-
-    if files:
-        lines.extend(["", "## Files", *files])
+            if match["kind"] == "similar":
+                similar_count += 1
+            elif match["storage"] == "linked":
+                linked_count += 1
 
     lines.extend(
         [
             "",
             "## Summary",
-            f"Files linking target: **{len(linked_files)}**",
-            f"Files with a local target copy: **{len(local_files)}**",
-            f"Files with warnings: **{len(warning_files)}**",
-            f"Files with errors: **{len(error_files)}**",
-            f"Current file links target: **{'yes' if current_links_target else 'no'}**",
+            f"Linked : **{linked_count}**",
+            f"Similar : **{similar_count}**",
         ]
     )
-
-    # Explicitly answer: if another file links it but current does not,
-    # where does that linked copy come from?
-    other_linked = [r for r in linked_files if r["path"] != current_path]
-
-    if other_linked and not current_links_target:
-        lines.extend(["", "## Where the linked copies come from"])
-        for result in other_linked:
-            if result["sources"]:
-                for source in result["sources"]:
-                    lines.append(f"`{result['filename']}` -> `{source}`")
-            else:
-                lines.append(f"`{result['filename']}` -> unresolved library")
 
     return "\n".join(lines)
 
@@ -302,20 +269,20 @@ class MYN_OT_node_group_report(bpy.types.Operator):
         blend_files = sorted(folder.glob("*.blend"))
         results = [_analyze_blend_file(path, target_name) for path in blend_files]
 
-        # Current Blender session info
+        # The session's own copy, which the scan of the open file cannot always
+        # see: a linked group is not stored in the file that links it.
         current_ng = bpy.data.node_groups.get(target_name)
-        session_lines = []
-        if current_ng is None:
-            session_lines.append("Node group not found in the current session")
-        else:
-            if current_ng.library:
-                session_lines.append(f"Linked from `{current_ng.library.filepath}`")
-            else:
-                session_lines.append("Local node group (not linked)")
+        session = {
+            "found": current_ng is not None,
+            "library": (
+                current_ng.library.filepath
+                if current_ng is not None and current_ng.library
+                else None
+            ),
+            "name": target_name,
+        }
 
-        report = build_report(
-            target_name, folder, results, session_lines, current_path
-        )
+        report = build_report(target_name, results, current_path, session)
         comment = report_comment(node.id_data, report, node)
 
         self.report(

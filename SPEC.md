@@ -93,11 +93,15 @@ What the user actually observes:
   Node editor per connected parent group; it opens nothing in `--background`.
 * **Report** writes its findings into a comment node labelled `MYN Report`,
   placed to the right of the selected group node and top-aligned with it. The
-  text is Markdown, which the comment node renders, and it covers per file the
-  local vs linked answer, the libraries a copy comes from, duplicate names,
-  local/linked collisions and similar names, then a summary. Running it again
-  rewrites that same comment instead of adding another. Only width is set: the
-  height follows the text, and the background keeps Blender's default.
+  text is Markdown, which the comment node renders: a title naming the group
+  and the number of files scanned, then a heading per file that says something
+  about it — files with no finding are left out — carrying one bullet per copy
+  found, tagged `exact` or `similar` and `local` or `linked`, with the group
+  name quoted when it differs, and `current session` on the open file's line.
+  An unreadable file is an `error` bullet. A `Summary` closes it with the
+  number of linked and similar copies. Running it again rewrites that same
+  comment instead of adding another. Only width is set: the height follows the
+  text, and the background keeps Blender's default.
 * **Move** and **rename** take seconds per rewritten file; the cursor switches
   to `WAIT` while they run.
 * **Push** asks first: a small dialog names the group, the file it leaves and the

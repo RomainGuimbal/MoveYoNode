@@ -8,6 +8,25 @@ from blender_asset_tracer.blendfile import open_cached
 from move_yo_node import bat_utils, node_report
 from tests import MynTestCase
 
+# What the report knows about the open session when the group is not loaded.
+NO_SESSION = {"found": False, "library": None, "name": ""}
+
+
+def _match(kind, storage, name="Target"):
+    """One group found in a file, as _analyze_blend_file records it."""
+    return {"kind": kind, "storage": storage, "name": name}
+
+
+def _file_result(path, filename, matches=(), error=None):
+    """One entry of a scan, as _analyze_blend_file returns it."""
+    return {
+        "path": path,
+        "filename": filename,
+        "error": error,
+        "infos": [],
+        "matches": list(matches),
+    }
+
 
 class TestBatUtils(MynTestCase):
     def test_local_node_group_name_strips_nt_prefix(self):
@@ -68,9 +87,13 @@ class TestNodeReportAnalysis(MynTestCase):
         result = node_report._analyze_blend_file(self.lib, "Base")
         self.assertIn("BaseGroup", result["variants"])
 
-    def test_local_target_produces_warning(self):
+    def test_local_target_is_an_exact_local_match(self):
         result = node_report._analyze_blend_file(self.lib, "BaseGroup")
-        self.assertTrue(any("local node group" in w for w in result["warnings"]))
+        self.assertEqual(result["matches"], [_match("exact", "local", "BaseGroup")])
+
+    def test_a_variant_is_a_similar_match(self):
+        result = node_report._analyze_blend_file(self.lib, "Base")
+        self.assertEqual(result["matches"], [_match("similar", "local", "BaseGroup")])
 
     def test_unreadable_file_reports_error(self):
         bogus = self.tmpdir / "SP Broken.blend"
@@ -85,88 +108,122 @@ class TestNodeReportAnalysis(MynTestCase):
 class TestBuildReport(MynTestCase):
     """The report is Markdown, the form a comment node renders."""
 
-    def _report(self, target_name, current_path):
+    def _report(self, target_name, current_path, session=NO_SESSION):
         results = [
             node_report._analyze_blend_file(path, target_name)
             for path in sorted(self.tmpdir.glob("*.blend"))
         ]
-        return node_report.build_report(
-            target_name,
-            self.tmpdir,
-            results,
-            ["Linked from `SP NodeLib.blend`"],
-            current_path,
-        )
+        return node_report.build_report(target_name, results, current_path, session)
 
-    def test_title_and_target_head_the_report(self):
+    def test_title_names_the_target(self):
         text = self._report("TopGroup", self.main.resolve())
-        self.assertEqual(text.splitlines()[0], "# MYN Node Group Report")
-        self.assertIn("**TopGroup** - 2 .blend file(s) scanned", text)
+        self.assertEqual(text.splitlines()[0], '# MYN Node Group Report "TopGroup"')
 
-    def test_every_scanned_file_gets_a_heading(self):
+    def test_the_scanned_count_is_the_second_line(self):
         text = self._report("TopGroup", self.main.resolve())
-        self.assertIn("### `SP NodeLib.blend`", text)
-        self.assertIn("### `SP Main.blend`", text)
+        self.assertEqual(text.splitlines()[1], "2 .blend file(s) scanned")
 
-    def test_linked_copies_name_their_library(self):
+    def test_a_file_is_a_plain_heading(self):
+        text = self._report("BaseGroup", self.main.resolve())
+        self.assertIn("## SP NodeLib.blend", text)
+        self.assertNotIn("### ", text)
+
+    def test_files_without_a_finding_are_left_out(self):
+        text = self._report("BaseGroup", self.main.resolve())
+        self.assertNotIn("SP Main.blend", text)
+
+    def test_a_scan_that_finds_nothing_lists_no_file(self):
+        text = self._report("NoSuchGroup", self.main.resolve())
+        self.assertNotIn("## SP NodeLib.blend", text)
+        self.assertNotIn("## Files", text)
+        self.assertIn("## Summary", text)
+
+    def test_an_exact_local_match_is_a_tag_bullet(self):
+        text = self._report("BaseGroup", self.main.resolve())
+        self.assertIn("\n- `exact` `local`\n", text)
+
+    def test_a_similar_match_quotes_the_group_name(self):
+        text = self._report("Base", self.main.resolve())
+        self.assertIn('- `similar` `local` "BaseGroup"', text)
+
+    def test_the_summary_counts_both_kinds(self):
         results = [
-            {
-                "path": self.main.resolve(),
-                "filename": "SP Main.blend",
-                "error": None,
-                "linked_target": True,
-                "local_target": False,
-                "sources": ["SP NodeLib.blend"],
-                "variant_descriptions": [],
-                "warnings": [],
-            }
+            _file_result(
+                self.tmpdir / "SP Main.blend",
+                "SP Main.blend",
+                [_match("exact", "linked"), _match("similar", "local", "TopGroupOld")],
+            )
         ]
         text = node_report.build_report(
-            "TopGroup", self.tmpdir, results, ["Linked from `SP NodeLib.blend`"], self.lib
+            "TopGroup", results, self.lib.resolve(), NO_SESSION
         )
-        self.assertIn("Links it -> `SP NodeLib.blend`", text)
+        self.assertIn("Linked : **1**", text)
+        self.assertIn("Similar : **1**", text)
 
-    def test_summary_counts_the_scan(self):
-        text = self._report("BaseGroup", self.main.resolve())
-        self.assertIn("## Summary", text)
-        self.assertIn("Files with a local target copy: **1**", text)
-        self.assertIn("Files with warnings: **1**", text)
-        self.assertIn("Current file links target: **no**", text)
+    def test_the_current_file_takes_the_session_storage(self):
+        results = [_file_result(self.main.resolve(), "SP Main.blend")]
+        text = node_report.build_report(
+            "TopGroup",
+            results,
+            self.main.resolve(),
+            {"found": True, "library": "//SP NodeLib.blend", "name": "TopGroup"},
+        )
+        self.assertIn("## SP Main.blend", text)
+        self.assertIn("- `exact` `linked` `current session`", text)
+
+    def test_the_session_is_not_used_for_other_files(self):
+        results = [_file_result(self.lib.resolve(), "SP NodeLib.blend")]
+        text = node_report.build_report(
+            "TopGroup",
+            results,
+            self.main.resolve(),
+            {"found": True, "library": None, "name": "TopGroup"},
+        )
+        self.assertNotIn("SP NodeLib.blend", text)
+
+    def test_the_session_fills_a_file_the_scan_cannot_see(self):
+        """A linked group is not stored in the file that links it."""
+        results = [_file_result(self.main.resolve(), "SP Main.blend")]
+        text = node_report.build_report(
+            "TopGroup",
+            results,
+            self.main.resolve(),
+            {"found": True, "library": None, "name": "TopGroup"},
+        )
+        self.assertIn("- `exact` `local` `current session`", text)
+
+    def test_a_missing_session_copy_adds_nothing(self):
+        results = [_file_result(self.main.resolve(), "SP Main.blend")]
+        text = node_report.build_report(
+            "TopGroup", results, self.main.resolve(), NO_SESSION
+        )
+        self.assertNotIn("SP Main.blend", text)
+        self.assertIn("Linked : **0**", text)
+
+    def test_an_unreadable_file_is_an_error_bullet(self):
+        results = [
+            _file_result(
+                self.tmpdir / "SP Broken.blend",
+                "SP Broken.blend",
+                error="ValueError: not a blend file",
+            )
+        ]
+        text = node_report.build_report(
+            "TopGroup", results, self.lib.resolve(), NO_SESSION
+        )
+        self.assertIn("## SP Broken.blend", text)
+        self.assertIn('- `error` "ValueError: not a blend file"', text)
 
     def test_no_console_layout_left(self):
         text = self._report("TopGroup", self.main.resolve())
         self.assertNotIn("=" * 72, text)
 
-    def test_errors_and_other_linked_copies_are_reported(self):
-        results = [
-            {
-                "path": self.tmpdir / "SP Main.blend",
-                "filename": "SP Main.blend",
-                "error": None,
-                "linked_target": True,
-                "local_target": False,
-                "sources": ["SP NodeLib.blend"],
-                "variant_descriptions": [],
-                "warnings": [],
-            },
-            {
-                "path": self.tmpdir / "SP Broken.blend",
-                "filename": "SP Broken.blend",
-                "error": "ValueError: not a blend file",
-                "linked_target": False,
-                "local_target": False,
-                "sources": [],
-                "variant_descriptions": [],
-                "warnings": [],
-            },
-        ]
-        text = node_report.build_report(
-            "TopGroup", self.tmpdir, results, ["Node group not found"], self.lib.resolve()
-        )
-        self.assertIn("**ERROR** ValueError: not a blend file", text)
-        self.assertIn("Current file links target: **no**", text)
-        self.assertIn("## Where the linked copies come from", text)
-        self.assertIn("`SP Main.blend` -> `SP NodeLib.blend`", text)
+    def test_nothing_else_is_reported(self):
+        text = self._report("Base", self.main.resolve())
+        self.assertNotIn("Folder:", text)
+        self.assertNotIn("WARNING", text)
+        self.assertNotIn("Current session", text)
+        self.assertNotIn("Where the linked copies come from", text)
 
 
 class TestReportComment(MynTestCase):
