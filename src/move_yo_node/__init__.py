@@ -800,9 +800,10 @@ class MYN_OT_move_node_group(bpy.types.Operator):
         return self.execute(context)
 
 
-# Groups whose name starts with this are prototypes: the local groups operator
-# gathers them apart from the others and frames them.
-PROTO_PREFIX = "PROTO"
+# The local groups operator frames the groups whose name starts with one of
+# these, one frame per entry, and leaves the rest loose. Hand-edited on purpose:
+# this is the naming convention of the project, not a setting.
+FRAMED_PREFIXES = ("PROTO", "OLD")
 
 
 class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
@@ -835,42 +836,54 @@ class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
             self.report({"INFO"}, "No other local Geometry Node groups found")
             return {"FINISHED"}
 
-        # PROTO groups are prototypes, not part of the graph being built: they
-        # are laid out apart and framed, so a glance at the tree keeps the two
-        # kinds from reading as one pile.
-        protos = [ng for ng in local_groups if ng.name.startswith(PROTO_PREFIX)]
-        others = [ng for ng in local_groups if not ng.name.startswith(PROTO_PREFIX)]
+        # Every framed prefix is a block of its own, apart from the graph being
+        # built, so a glance at the tree keeps the kinds from reading as one
+        # pile. A name matching several prefixes goes to the longest one, so a
+        # prefix may be listed before or after the one it extends; a group
+        # matching none stays loose.
+        blocks: dict[str, list] = {prefix: [] for prefix in FRAMED_PREFIXES}
+        for ng in local_groups:
+            matched = [p for p in blocks if ng.name.startswith(p)]
+            if matched:
+                blocks[max(matched, key=len)].append(ng)
+        loose = [
+            ng
+            for ng in local_groups
+            if not any(ng.name.startswith(p) for p in FRAMED_PREFIXES)
+        ]
 
-        # The same grid for both blocks, one under the other, so a framed group
-        # never lands on top of a loose one.
+        # The same grid for every block, one under the other, so a framed group
+        # never lands on top of another.
         grid_width = 30
         column = 160
         row_height = 500
 
-        for i, ng in enumerate(others):
+        for i, ng in enumerate(loose):
             node = node_tree.nodes.new("GeometryNodeGroup")
             node.node_tree = ng
             row = i // grid_width
             col = i % grid_width
             node.location = (cursor.x + col * column, cursor.y - row * row_height)
 
-        if protos:
-            # A frame sizes itself around its children when it shrinks, so
-            # nothing here writes its width or height. It only needs to start
-            # at the block's origin: a child's location is relative to its
-            # frame, so the offsets below land exactly that far from it.
-            rows_above = -(-len(others) // grid_width)
-            origin = (cursor.x, cursor.y - rows_above * row_height)
+        # Each block starts where the rows above it end. A frame sizes itself
+        # around its children when it shrinks, so nothing here writes its width
+        # or height: a child's location is relative to its frame, so the offsets
+        # below land exactly that far from it.
+        below = cursor.y - (-(-len(loose) // grid_width)) * row_height
+        for prefix, members in blocks.items():
+            if not members:
+                continue
             frame = node_tree.nodes.new("NodeFrame")
-            frame.label = PROTO_PREFIX
-            frame.location = origin
-            for i, ng in enumerate(protos):
+            frame.label = prefix
+            frame.location = (cursor.x, below)
+            for i, ng in enumerate(members):
                 node = node_tree.nodes.new("GeometryNodeGroup")
                 node.node_tree = ng
                 node.parent = frame
                 row = i // grid_width
                 col = i % grid_width
                 node.location = (col * column, -row * row_height)
+            below -= (-(-len(members) // grid_width)) * row_height
 
         return {"FINISHED"}
 
