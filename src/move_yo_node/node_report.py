@@ -3,7 +3,17 @@ from pathlib import Path
 from . import preferences
 from .bat_utils import node_groups_in_blend
 
-REPORT_TEXT_PREFIX = "BAT_NodeGroup_Report"
+REPORT_LABEL = "MYN Report"
+
+# Gap between the scanned group node and its report, in node-editor units.
+COMMENT_GAP = 60.0
+
+# Width guess for a comment holding report lines, kept within readable bounds.
+# The node wraps long lines and its height follows the text, so only the width
+# is set.
+COMMENT_PX_PER_CHAR = 7.4
+COMMENT_WIDTH_MIN = 320.0
+COMMENT_WIDTH_MAX = 900.0
 
 
 # ---------------------------------------------------------------------------
@@ -114,6 +124,142 @@ def _analyze_blend_file(path, target_name):
 
 
 # ---------------------------------------------------------------------------
+# Report text
+# ---------------------------------------------------------------------------
+
+
+def build_report(target_name, folder, results, session_lines, current_path):
+    """Render a scan as Markdown, the form a comment node shows.
+
+    Rules and aligned columns are gone: the comment node renders Markdown in a
+    proportional font and wraps its own text, so headings, bold and backticks
+    carry the structure that padding used to.
+    """
+    linked_files = [r for r in results if r.get("linked_target")]
+    local_files = [r for r in results if r.get("local_target")]
+    warning_files = [r for r in results if r.get("warnings")]
+    error_files = [r for r in results if r.get("error")]
+
+    current_result = next(
+        (r for r in results if r["path"] == current_path),
+        None,
+    )
+    current_links_target = bool(
+        current_result and current_result.get("linked_target")
+    )
+
+    lines = [
+        "# MYN Node Group Report",
+        f"**{target_name}** - {len(results)} .blend file(s) scanned",
+        "",
+        f"Folder: `{folder}`",
+        "",
+        "## Current session",
+        *session_lines,
+    ]
+
+    # Files that say nothing about the target are left out: a list where most
+    # headings carry no finding buries the ones that do. Their count is still in
+    # the header above.
+    files = []
+    for result in results:
+        findings = []
+
+        if result["error"]:
+            findings.append(f"**ERROR** {result['error']}")
+        else:
+            if result["linked_target"]:
+                if result["sources"]:
+                    for source in result["sources"]:
+                        findings.append(f"Links it -> `{source}`")
+                else:
+                    findings.append(
+                        "Links it, from a library that cannot be resolved"
+                    )
+
+            if result["local_target"]:
+                findings.append("Local copy of the target")
+
+            for description in result["variant_descriptions"]:
+                findings.append(f"Similar group: `{description}`")
+
+            for warning in result["warnings"]:
+                findings.append(f"**WARNING** {warning}")
+
+        if findings:
+            files.extend(["", f"### {result['filename']}", *findings])
+
+    if files:
+        lines.extend(["", "## Files", *files])
+
+    lines.extend(
+        [
+            "",
+            "## Summary",
+            f"Files linking target: **{len(linked_files)}**",
+            f"Files with a local target copy: **{len(local_files)}**",
+            f"Files with warnings: **{len(warning_files)}**",
+            f"Files with errors: **{len(error_files)}**",
+            f"Current file links target: **{'yes' if current_links_target else 'no'}**",
+        ]
+    )
+
+    # Explicitly answer: if another file links it but current does not,
+    # where does that linked copy come from?
+    other_linked = [r for r in linked_files if r["path"] != current_path]
+
+    if other_linked and not current_links_target:
+        lines.extend(["", "## Where the linked copies come from"])
+        for result in other_linked:
+            if result["sources"]:
+                for source in result["sources"]:
+                    lines.append(f"`{result['filename']}` -> `{source}`")
+            else:
+                lines.append(f"`{result['filename']}` -> unresolved library")
+
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Comment node holding the report
+# ---------------------------------------------------------------------------
+
+
+def _comment_width(text):
+    """Width that fits the longest line, within readable bounds."""
+    longest = max((len(line) for line in text.splitlines()), default=0)
+    return min(
+        max(longest * COMMENT_PX_PER_CHAR + 24, COMMENT_WIDTH_MIN),
+        COMMENT_WIDTH_MAX,
+    )
+
+
+def report_comment(tree, text, anchor):
+    """The report comment of ``tree``, rewritten when one already exists.
+
+    Created to the right of ``anchor`` and top-aligned with it, so it sits
+    beside the node it describes. Only text, width and location are set: the
+    background stays Blender's default one and the height follows the text on
+    its own.
+    """
+    for node in tree.nodes:
+        if node.bl_idname == "NodeComment" and node.label == REPORT_LABEL:
+            node.text = text
+            node.width = _comment_width(text)
+            return node
+
+    comment = tree.nodes.new("NodeComment")
+    comment.label = REPORT_LABEL
+    comment.location = (
+        anchor.location.x + anchor.width + COMMENT_GAP,
+        anchor.location.y,
+    )
+    comment.width = _comment_width(text)
+    comment.text = text
+    return comment
+
+
+# ---------------------------------------------------------------------------
 # Operator
 # ---------------------------------------------------------------------------
 
@@ -156,137 +302,26 @@ class MYN_OT_node_group_report(bpy.types.Operator):
         blend_files = sorted(folder.glob("*.blend"))
         results = [_analyze_blend_file(path, target_name) for path in blend_files]
 
-        linked_files = [r for r in results if r.get("linked_target")]
-        local_files = [r for r in results if r.get("local_target")]
-        warning_files = [r for r in results if r.get("warnings")]
-        error_files = [r for r in results if r.get("error")]
-
-        current_result = next(
-            (r for r in results if r["path"] == current_path),
-            None,
-        )
-        current_links_target = bool(
-            current_result and current_result.get("linked_target")
-        )
-
         # Current Blender session info
         current_ng = bpy.data.node_groups.get(target_name)
         session_lines = []
         if current_ng is None:
-            session_lines.append("  node group not found in current session")
+            session_lines.append("Node group not found in the current session")
         else:
             if current_ng.library:
-                session_lines.append(f"  linked from: {current_ng.library.filepath}")
+                session_lines.append(f"Linked from `{current_ng.library.filepath}`")
             else:
-                session_lines.append("  local node group (not linked)")
+                session_lines.append("Local node group (not linked)")
 
-        # ------------------------------------------------------------------
-        # Build report
-        # ------------------------------------------------------------------
-        lines = [
-            "=" * 72,
-            "Blender Asset Tracer - Node Group Report",
-            "=" * 72,
-            f"Target node group : {target_name}",
-            f"Folder            : {folder}",
-            f"Scanned           : {len(results)} .blend file(s)",
-            "",
-            "Current .blend session:",
-            *session_lines,
-            "",
-            "=" * 72,
-            "PER-FILE REPORT",
-            "=" * 72,
-        ]
-
-        for result in results:
-            lines.append("")
-            lines.append(f"[{result['filename']}]")
-
-            if result["error"]:
-                lines.append(f"  ERROR: {result['error']}")
-                continue
-
-            if result["linked_target"]:
-                lines.append("              links : YES")
-                if result["sources"]:
-                    for source in result["sources"]:
-                        lines.append(f"    source library  : {source}")
-                else:
-                    lines.append("    source library  : <unresolved>")
-
-            if result["local_target"]:
-                lines.append("  local target copy : YES")
-
-            if result["variant_descriptions"]:
-                lines.append(
-                    "  similar groups    : " + "; ".join(result["variant_descriptions"])
-                )
-
-            if result["warnings"]:
-                for warning in result["warnings"]:
-                    lines.append(f"  WARNING: {warning}")
-
-        # ------------------------------------------------------------------
-        # Summary
-        # ------------------------------------------------------------------
-        lines.extend(
-            [
-                "",
-                "=" * 72,
-                "SUMMARY",
-                "=" * 72,
-                f"Files linking target        : {len(linked_files)}",
-                f"Files with local target copy: {len(local_files)}",
-                f"Files with warnings         : {len(warning_files)}",
-                f"Files with errors           : {len(error_files)}",
-                "",
-                "Current file links target   : ",
-                f"{'YES' if current_links_target else 'no'}",
-            ]
+        report = build_report(
+            target_name, folder, results, session_lines, current_path
         )
-
-        # Explicitly answer: if another file links it but current does not,
-        # where does that linked copy come from?
-        other_linked = [r for r in linked_files if r["path"] != current_path]
-
-        if other_linked and not current_links_target:
-            lines.extend(
-                [
-                    "",
-                    "Target is linked by other file(s), but not by the current file:",
-                ]
-            )
-            for result in other_linked:
-                if result["sources"]:
-                    for source in result["sources"]:
-                        lines.append(f"  {result['filename']} -> {source}")
-                else:
-                    lines.append(f"  {result['filename']} -> <unresolved library>")
-
-        report = "\n".join(lines)
-
-        # Print to system console.
-        print(report)
-
-        # Write to a Blender Text datablock.
-        safe_target = "".join(
-            c if (c.isalnum() or c in "._- ") else "_" for c in target_name
-        )
-        text_name = f"{REPORT_TEXT_PREFIX}_{safe_target}"
-
-        text = bpy.data.texts.get(text_name)
-        if text is None:
-            text = bpy.data.texts.new(text_name)
-        else:
-            text.clear()
-
-        text.write(report)
+        comment = report_comment(node.id_data, report, node)
 
         self.report(
             {"INFO"},
             f"Scanned {len(results)} file(s). "
-            f"Report written to Text '{text_name}'.",
+            f"Report written to comment '{comment.name}'.",
         )
         return {"FINISHED"}
 

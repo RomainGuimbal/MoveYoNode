@@ -91,9 +91,13 @@ What the user actually observes:
 * **Rename** renames in the stored file, then in every file that links it.
 * **Find socket users** prints a report and, in the GUI, opens a pinned Geometry
   Node editor per connected parent group; it opens nothing in `--background`.
-* **Report** writes to the system console and to a `BAT_NodeGroup_Report_<name>`
-  text datablock: per file, local vs linked and from where, flagging duplicate
-  names, local/linked collisions and similar names.
+* **Report** writes its findings into a comment node labelled `MYN Report`,
+  placed to the right of the selected group node and top-aligned with it. The
+  text is Markdown, which the comment node renders, and it covers per file the
+  local vs linked answer, the libraries a copy comes from, duplicate names,
+  local/linked collisions and similar names, then a summary. Running it again
+  rewrites that same comment instead of adding another. Only width is set: the
+  height follows the text, and the background keeps Blender's default.
 * **Move** and **rename** take seconds per rewritten file; the cursor switches
   to `WAIT` while they run.
 * **Push** asks first: a small dialog names the group, the file it leaves and the
