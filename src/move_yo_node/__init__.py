@@ -800,6 +800,11 @@ class MYN_OT_move_node_group(bpy.types.Operator):
         return self.execute(context)
 
 
+# Groups whose name starts with this are prototypes: the local groups operator
+# gathers them apart from the others and frames them.
+PROTO_PREFIX = "PROTO"
+
+
 class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
     bl_idname = "node.add_local_geometry_node_groups"
     bl_label = "MYN - Add Local Geometry Node Groups"
@@ -830,13 +835,42 @@ class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
             self.report({"INFO"}, "No other local Geometry Node groups found")
             return {"FINISHED"}
 
+        # PROTO groups are prototypes, not part of the graph being built: they
+        # are laid out apart and framed, so a glance at the tree keeps the two
+        # kinds from reading as one pile.
+        protos = [ng for ng in local_groups if ng.name.startswith(PROTO_PREFIX)]
+        others = [ng for ng in local_groups if not ng.name.startswith(PROTO_PREFIX)]
+
+        # The same grid for both blocks, one under the other, so a framed group
+        # never lands on top of a loose one.
         grid_width = 30
-        for i, ng in enumerate(local_groups):
+        column = 160
+        row_height = 500
+
+        for i, ng in enumerate(others):
             node = node_tree.nodes.new("GeometryNodeGroup")
             node.node_tree = ng
             row = i // grid_width
             col = i % grid_width
-            node.location = (cursor.x + col * 160, cursor.y - row * 500)
+            node.location = (cursor.x + col * column, cursor.y - row * row_height)
+
+        if protos:
+            # A frame sizes itself around its children when it shrinks, so
+            # nothing here writes its width or height. It only needs to start
+            # at the block's origin: a child's location is relative to its
+            # frame, so the offsets below land exactly that far from it.
+            rows_above = -(-len(others) // grid_width)
+            origin = (cursor.x, cursor.y - rows_above * row_height)
+            frame = node_tree.nodes.new("NodeFrame")
+            frame.label = PROTO_PREFIX
+            frame.location = origin
+            for i, ng in enumerate(protos):
+                node = node_tree.nodes.new("GeometryNodeGroup")
+                node.node_tree = ng
+                node.parent = frame
+                row = i // grid_width
+                col = i % grid_width
+                node.location = (col * column, -row * row_height)
 
         return {"FINISHED"}
 
