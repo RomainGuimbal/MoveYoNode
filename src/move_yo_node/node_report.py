@@ -144,8 +144,7 @@ def build_report(target_name, results, current_path, session):
     the second line.
     """
     lines = [
-        f'# "{target_name}"',
-        f"{len(results)} .blend file(s) scanned",
+        f'# "{target_name}"'
     ]
 
     linked_count = 0
@@ -181,6 +180,7 @@ def build_report(target_name, results, current_path, session):
             "## Summary",
             f"Linked : **{linked_count}**",
             f"Similar : **{similar_count}**",
+            f"{len(results)} files scanned",
         ]
     )
 
