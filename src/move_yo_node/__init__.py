@@ -800,10 +800,39 @@ class MYN_OT_move_node_group(bpy.types.Operator):
         return self.execute(context)
 
 
-# The local groups operator frames the groups whose name starts with one of
-# these, one frame per entry, and leaves the rest loose. Hand-edited on purpose:
-# this is the naming convention of the project, not a setting.
+# The sync operator gathers the local groups into categories, one frame each,
+# laid side by side in the order below. Hand-edited on purpose: this is the
+# naming convention of the project, not a setting.
+#
+# The name is read first: a group whose name starts with one of these prefixes
+# belongs to that category, the longest prefix winning so one may be listed
+# before or after the one it extends.
 FRAMED_PREFIXES = ("PROTO", "OLD")
+
+# Then the flags the tree carries, read in this order: a group marked as both
+# stays with the first. A marked group keeps the category its name gives it, so
+# flagging one never scatters the naming convention the project follows.
+FLAGGED_CATEGORIES = (("is_modifier", "MODIFIER"), ("is_tool", "TOOL"))
+
+# Every labelled category, in layout order. The frames the operator writes are
+# labelled with these names, which is how it finds them again.
+CATEGORIES = FRAMED_PREFIXES + tuple(label for _, label in FLAGGED_CATEGORIES)
+
+
+def _category(ng) -> str | None:
+    """The category a local group belongs to, or None for the unlabelled one.
+
+    The name decides before the flags do. ``getattr`` covers a tree that carries
+    no such flag: only a Geometry tree has them, and the callers filter on that,
+    but a group handed the wrong tree must not raise here.
+    """
+    matched = [p for p in FRAMED_PREFIXES if ng.name.startswith(p)]
+    if matched:
+        return max(matched, key=len)
+    for flag, label in FLAGGED_CATEGORIES:
+        if getattr(ng, flag, False):
+            return label
+    return None
 
 
 class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
@@ -825,6 +854,7 @@ class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
             self.report({"ERROR"}, "No active Geometry Node tree in the editor")
             return {"CANCELLED"}
 
+        cursor = space.cursor_location
         local_groups = [
             ng
             for ng in bpy.data.node_groups
@@ -835,46 +865,18 @@ class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
             self.report({"INFO"}, "No other local Geometry Node groups found")
             return {"FINISHED"}
 
-        # Every group lands in a frame, so nothing is left loose beside the
-        # blocks: one block per framed prefix, and one unlabelled block for the
-        # groups that match none. A name matching several prefixes goes to the
-        # longest one, so a prefix may be listed before or after the one it
-        # extends.
-        blocks: dict[str | None, list] = {prefix: [] for prefix in FRAMED_PREFIXES}
-        blocks[None] = []
-        for ng in local_groups:
-            matched = [p for p in FRAMED_PREFIXES if ng.name.startswith(p)]
-            blocks[max(matched, key=len) if matched else None].append(ng)
-
-        # The blocks sit side by side, left to right, in the order above. A
-        # frame sizes itself around its children, which is why its width and
-        # height are written here instead: the block after it starts past them.
+        # One loose grid, nothing framed: this operator builds the whole index
+        # from nothing, so the categories the sync operator maintains have
+        # nothing to sort into yet.
         grid_width = 30
         column = 160
         row_height = 500
-        padding = 40
-        gap = 80
 
-        left = 0
-        for prefix, members in blocks.items():
-            if not members:
-                continue
-            frame = node_tree.nodes.new("NodeFrame")
-            if prefix is not None:
-                frame.label = prefix
-            frame.location = (left, 0)
-            for i, ng in enumerate(members):
-                node = node_tree.nodes.new("GeometryNodeGroup")
-                node.node_tree = ng
-                node.parent = frame
-                row = i // grid_width
-                col = i % grid_width
-                node.location = (col * column, -row * row_height)
-            # Written after the children, or the frame fits them again: a child's
-            # location is relative to its frame, so the offsets above hold.
-            frame.width = min(len(members), grid_width) * column + padding
-            frame.height = (-(-len(members) // grid_width)) * row_height
-            left += frame.width + gap
+        for i, ng in enumerate(local_groups):
+            node = node_tree.nodes.new("GeometryNodeGroup")
+            node.node_tree = ng
+            row, col = divmod(i, grid_width)
+            node.location = (cursor.x + col * column, cursor.y - row * row_height)
 
         return {"FINISHED"}
 
@@ -900,16 +902,18 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
 
     """Add the local Geometry Nodes groups the active tree is missing.
 
-    Where the add operator builds the whole block layout from nothing, this one
-    reads what the open tree already holds and fills only the gaps: a local
-    group with no node in the tree gets one, inside the frame of its prefix, and
-    that frame's nodes are laid out again in alphabetical order so a new name
-    lands where it belongs instead of at the end of the row.
+    Where the add operator drops every group loose in one grid, this one keeps
+    the categories: it reads what the open tree already holds and fills only the
+    gaps, inside the frame of each group's category. A local group with no node
+    in the tree gets one, and that frame's nodes are laid out again in
+    alphabetical order so a new name lands where it belongs instead of at the
+    end of the row.
 
-    A group node found loose, or parked in another prefix's frame, is moved into
-    its own frame rather than duplicated. A node sitting in a frame that is not
-    one of the block frames is left where the user put it: those frames belong
-    to a graph, not to the index, so their contents are the user's, not ours.
+    A group node found loose, or parked in another category's frame, is moved
+    into its own frame rather than duplicated. A node sitting in a frame that is
+    not one of the category frames is left where the user put it: those frames
+    belong to a graph, not to the index, so their contents are the user's, not
+    ours.
     """
 
     def execute(self, context):
@@ -934,28 +938,26 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
             self.report({"INFO"}, "No other local Geometry Node groups found")
             return {"FINISHED"}
 
-        # Same split as the add operator, so both agree on where a group goes:
-        # one block per framed prefix, a name matching several going to the
-        # longest one, and the groups matching none sharing the unlabelled
-        # block. Sorted here and not in the tree, so the layout and the frame
-        # sizes come from the same order.
-        blocks: dict[str | None, list] = {prefix: [] for prefix in FRAMED_PREFIXES}
+        # One block per category, in the order of CATEGORIES, then the
+        # unlabelled one: a name decides before a flag does. Sorted here and not
+        # in the tree, so the layout and the frame sizes come from the same
+        # order.
+        blocks: dict[str | None, list] = {label: [] for label in CATEGORIES}
         blocks[None] = []
         for ng in local_groups:
-            matched = [p for p in FRAMED_PREFIXES if ng.name.startswith(p)]
-            blocks[max(matched, key=len) if matched else None].append(ng)
+            blocks[_category(ng)].append(ng)
         for members in blocks.values():
             members.sort(key=lambda ng: ng.name.casefold())
 
-        # The block frames already in the tree. A frame is identified by its
-        # label, which is what the add operator writes; the unlabelled block has
-        # no label at all. Only the first frame of a label is used, so a
-        # hand-made duplicate is left alone instead of being filled twice.
+        # The category frames already in the tree. A frame is identified by its
+        # label, which is how a category is named; the unlabelled block has no
+        # label at all. Only the first frame of a label is used, so a hand-made
+        # duplicate is left alone instead of being filled twice.
         frames: dict[str | None, bpy.types.Node] = {}
         for node in node_tree.nodes:
             if node.type != "FRAME":
                 continue
-            if node.label and node.label in FRAMED_PREFIXES:
+            if node.label and node.label in CATEGORIES:
                 frames.setdefault(node.label, node)
             elif not node.label:
                 frames.setdefault(None, node)
@@ -987,11 +989,18 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
         moved = 0
         untouched = 0
 
-        for prefix, members in blocks.items():
+        # The categories whose frame is already there come first: this run
+        # resizes them, and a block created afterwards has to clear the width
+        # they end up with, not the one they had when the run started.
+        order = [c for c in blocks if frames.get(c) is not None]
+        order += [c for c in blocks if frames.get(c) is None]
+
+        for category in order:
+            members = blocks[category]
             if not members:
                 continue
 
-            frame = frames.get(prefix)
+            frame = frames.get(category)
             placed: list = []
             missing: list = []
             for ng in members:
@@ -1018,11 +1027,22 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
                 continue
 
             if frame is None:
+                # Past every frame on screen, the ones resized earlier in this
+                # run and the user's own included, so a new block never lands on
+                # one.
+                left = max(
+                    [left]
+                    + [
+                        node.location.x + node.width + gap
+                        for node in node_tree.nodes
+                        if node.type == "FRAME"
+                    ]
+                )
                 frame = node_tree.nodes.new("NodeFrame")
-                if prefix is not None:
-                    frame.label = prefix
+                if category is not None:
+                    frame.label = category
                 frame.location = (left, cursor.y)
-                frames[prefix] = frame
+                frames[category] = frame
                 block_frames.add(frame.as_pointer())
 
             for ng in missing:
