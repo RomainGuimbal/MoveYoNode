@@ -1,7 +1,5 @@
 # MoveYoNode — Node Group Management Tool
 
-IMPORTANT : When a strategy is found, don't implement, stop to explain first, then wait for approval.
-
 ## Purpose
 Management add-on for moving Blender node groups between files of the same
 project. Linked data must stay valid and the dependency hierarchy preserved.
