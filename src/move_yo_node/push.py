@@ -465,12 +465,57 @@ def push_ng_to_lib(ng_name: str, overwrite: bool = False) -> bool:
 # ─────────────────────────── OPERATOR ────────────────────────────────────── #
 
 
+def _skip(why: str) -> None:
+    """Report a call with nothing to push: a warning on the console, not an error.
+
+    The operator is reachable from the modifier tab of the properties editor,
+    where whichever modifier is active gets the call, so a modifier that holds
+    no geometry node group is named and left alone rather than failed.
+    """
+    from . import BLUE, RESET
+
+    print(f"{BLUE}[Push] skipped: {why}{RESET}")
+
+
+def modifier_group(context) -> bpy.types.NodeTree | None:
+    """The group the object's active modifier drives, or None.
+
+    This is the modifier tab's answer to the node editor's active group node:
+    the tab shows one modifier, so pushing from there pushes the group that
+    modifier drives. Anything else is skipped rather than refused — no active
+    object, no active modifier, a modifier that is not a node modifier, one
+    with no group, and one whose group is not a geometry tree. A ``NODES``
+    modifier accepts any tree, a shader tree included, so the tree is what says
+    whether this is geometry work.
+    """
+    obj = context.object
+    if obj is None:
+        _skip("no active object")
+        return None
+    modifier = obj.modifiers.active
+    if modifier is None:
+        _skip(f"{obj.name} has no active modifier")
+        return None
+    if modifier.type != "NODES":
+        _skip(f"'{modifier.name}' is not a Geometry Nodes modifier")
+        return None
+    ng = modifier.node_group
+    if ng is None:
+        _skip(f"'{modifier.name}' drives no node group")
+        return None
+    if ng.type != "GEOMETRY":
+        _skip(f"'{modifier.name}' drives '{ng.name}', a {ng.type.lower()} tree")
+        return None
+    return ng
+
+
 class MYN_OT_push_node_group(bpy.types.Operator):
     bl_idname = "node.myn_push_node_group"
     bl_label = "MYN - Push Node Group to Lib"
     bl_description = (
-        "Store the selected group in the node library file, replacing the group "
-        "it already stores under that name when asked, and link it back from there"
+        "Store the group selected in the node editor, or the one the active "
+        "modifier drives, in the node library file, replacing the group it "
+        "already stores under that name when asked, and link it back from there"
     )
     bl_options = {"REGISTER"}
 
@@ -490,10 +535,16 @@ class MYN_OT_push_node_group(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
+        if context.area is None or not bpy.data.filepath:
+            return False
+        if context.area.type == "NODE_EDITOR":
+            return True
+        # The modifier tab shows one modifier at a time and the operator takes
+        # that modifier's group; the other tabs of the properties editor have
+        # no such modifier to read.
         return (
-            context.area is not None
-            and context.area.type == "NODE_EDITOR"
-            and bool(bpy.data.filepath)
+            context.area.type == "PROPERTIES"
+            and context.space_data.context == "MODIFIER"
         )
 
     def _library_state(self) -> str:
@@ -512,11 +563,17 @@ class MYN_OT_push_node_group(bpy.types.Operator):
         return ""
 
     def invoke(self, context, event):
-        node = context.space_data.edit_tree.nodes.active
-        if node is None or node.type != "GROUP" or node.node_tree is None:
-            self.report({"ERROR"}, "Select a group node first")
-            return {"CANCELLED"}
-        self.ng = node.node_tree
+        if context.area.type == "NODE_EDITOR":
+            node = context.space_data.edit_tree.nodes.active
+            if node is None or node.type != "GROUP" or node.node_tree is None:
+                self.report({"ERROR"}, "Select a group node first")
+                return {"CANCELLED"}
+            self.ng = node.node_tree
+        else:
+            # Run from the modifier tab: the modifier on screen is the target.
+            self.ng = modifier_group(context)
+            if self.ng is None:
+                return {"CANCELLED"}
         if self.ng.library is not None:
             self.report(
                 {"ERROR"}, f"'{self.ng.name}' is not stored in this file"

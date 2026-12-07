@@ -10,6 +10,9 @@ which arrives without its child, and the library already storing a group under
 the pushed name, whose own users have to follow the copy.
 """
 
+import contextlib
+import io
+import types
 import unittest
 
 import bpy
@@ -19,6 +22,7 @@ from move_yo_node.push import (
     PUSHED,
     MYN_OT_push_node_group,
     _push_script,
+    modifier_group,
     push_ng_to_lib,
 )
 from tests import MynTestCase, build_fixtures
@@ -444,6 +448,215 @@ class TestPushOperator(MynTestCase):
         self.assertEqual(
             bpy.types.NODE_OT_myn_push_node_group.bl_options, {"REGISTER"}
         )
+
+
+class _StandIn:
+    """Stands in for the operator: invoke needs a report and the library state."""
+
+    #: The real method, so the dialog is told what it is told in Blender.
+    _library_state = MYN_OT_push_node_group._library_state
+
+    def __init__(self):
+        self.ng = None
+        self.note = ""
+        self.reported = []
+
+    def report(self, level, message):
+        self.reported.append((level, message))
+
+
+class _WindowManager:
+    """Records whether the operator asked before anything was written."""
+
+    def __init__(self):
+        self.asked = False
+
+    def invoke_props_dialog(self, operator):
+        self.asked = True
+        return {"RUNNING_MODAL"}
+
+
+def _context(area_type, space=None, obj=None):
+    """A context shaped like the one an operator is run from, and nothing more."""
+    return types.SimpleNamespace(
+        area=None if area_type is None else types.SimpleNamespace(type=area_type),
+        space_data=space,
+        object=obj,
+        window_manager=_WindowManager(),
+    )
+
+
+def _modifier_tab(obj=None):
+    """A context shaped like the properties editor's modifier tab."""
+    space = types.SimpleNamespace(context="MODIFIER", edit_tree=None)
+    return _context("PROPERTIES", space=space, obj=obj)
+
+
+class TestPushFromModifierTab(MynTestCase):
+    """The modifier tab is the other way in: the active modifier is the target.
+
+    Nothing of this add-on is drawn in that tab, so the operator is looked up
+    from the search menu or a keymap while the tab is on screen. Whichever
+    modifier is active there is the one it pushes, and a modifier that drives
+    no geometry tree is skipped with a warning on the console — no error, and
+    nothing written.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.open_file(self.main)
+        obj = bpy.data.objects.new("Driven", bpy.data.meshes.new("DrivenMesh"))
+        bpy.context.scene.collection.objects.link(obj)
+        self.obj = obj
+
+    # ── helpers ──────────────────────────────────────────────────────────
+
+    def add(self, name, type_name, ng=None):
+        modifier = self.obj.modifiers.new(name, type_name)
+        if ng is not None:
+            modifier.node_group = ng
+        return modifier
+
+    def skip(self, context=None):
+        """Run the operator's invoke against the context, capturing its prints.
+
+        Returns what invoke returned, the stand-in it reported to, what it
+        printed, and the context — whose window manager records whether the
+        dialog was asked for.
+        """
+        context = context or _modifier_tab(self.obj)
+        op = _StandIn()
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            result = MYN_OT_push_node_group.invoke(op, context, None)
+        return result, op, printed.getvalue(), context
+
+    def warning(self, obj=None):
+        """The skip warning modifier_group prints for the object in context."""
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            ng = modifier_group(types.SimpleNamespace(object=obj or self.obj))
+        return ng, printed.getvalue()
+
+    # ── where the operator can run ───────────────────────────────────────
+
+    def test_poll_accepts_the_node_editor(self):
+        space = types.SimpleNamespace(edit_tree=None)
+        self.assertTrue(MYN_OT_push_node_group.poll(_context("NODE_EDITOR", space)))
+
+    def test_poll_accepts_the_modifier_tab(self):
+        self.assertTrue(MYN_OT_push_node_group.poll(_modifier_tab(self.obj)))
+
+    def test_poll_refuses_the_other_properties_tabs(self):
+        space = types.SimpleNamespace(context="OBJECT")
+        self.assertFalse(
+            MYN_OT_push_node_group.poll(_context("PROPERTIES", space, self.obj))
+        )
+
+    def test_poll_refuses_an_area_with_no_modifier_to_read(self):
+        self.assertFalse(MYN_OT_push_node_group.poll(_context("CONSOLE")))
+        self.assertFalse(MYN_OT_push_node_group.poll(_context(None)))
+
+    # ── what the tab makes the target ────────────────────────────────────
+
+    def test_the_active_modifier_is_the_target(self):
+        group = bpy.data.node_groups["LocalGroup"]
+        self.add("Geometry Nodes", "NODES", group)
+
+        self.assertEqual(modifier_group(types.SimpleNamespace(object=self.obj)), group)
+
+    def test_only_the_active_modifier_is_the_target(self):
+        first = bpy.data.node_groups["LocalGroup"]
+        second = bpy.data.node_groups.new("OtherGroup", "GeometryNodeTree")
+        self.add("First", "NODES", first)
+        self.add("Second", "NODES", second)
+        self.obj.modifiers.active = self.obj.modifiers["Second"]
+
+        pushed, _ = self.warning()
+
+        self.assertEqual(pushed, second)
+
+    def test_invoke_pushes_the_group_of_the_active_modifier(self):
+        group = bpy.data.node_groups["LocalGroup"]
+        self.add("Geometry Nodes", "NODES", group)
+
+        result, op, _, context = self.skip()
+
+        self.assertEqual(result, {"RUNNING_MODAL"})
+        self.assertEqual(op.ng, group)
+        self.assertTrue(context.window_manager.asked, "the dialog was not opened")
+
+    def test_invoke_refuses_a_group_the_file_links(self):
+        """A linked group has a home already: the push would give it a second."""
+        self.add("Geometry Nodes", "NODES", bpy.data.node_groups["TopGroup"])
+
+        result, op, _, _ = self.skip()
+
+        self.assertEqual(result, {"CANCELLED"})
+        self.assertIn("not stored in this file", op.reported[0][1])
+
+    # ── what is skipped, and how ─────────────────────────────────────────
+
+    def test_a_modifier_that_is_not_a_node_modifier_is_skipped(self):
+        self.add("Subdivision", "SUBSURF")
+
+        ng, printed = self.warning()
+
+        self.assertIsNone(ng)
+        self.assertIn("skipped", printed)
+        self.assertIn("not a Geometry Nodes modifier", printed)
+
+    def test_a_node_modifier_with_no_group_is_skipped(self):
+        self.add("Geometry Nodes", "NODES")
+
+        ng, printed = self.warning()
+
+        self.assertIsNone(ng)
+        self.assertIn("drives no node group", printed)
+
+    def test_a_node_modifier_holding_a_shader_tree_is_skipped(self):
+        """A NODES modifier takes any tree; only a geometry one is pushed."""
+        shader = bpy.data.node_groups.new("ShaderTree", "ShaderNodeTree")
+        self.add("Geometry Nodes", "NODES", shader)
+
+        ng, printed = self.warning()
+
+        self.assertIsNone(ng)
+        self.assertIn("a shader tree", printed)
+
+    def test_an_object_with_no_modifier_is_skipped(self):
+        ng, printed = self.warning()
+
+        self.assertIsNone(ng)
+        self.assertIn("has no active modifier", printed)
+
+    def test_no_active_object_is_skipped(self):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            ng = modifier_group(types.SimpleNamespace(object=None))
+
+        self.assertIsNone(ng)
+        self.assertIn("no active object", printed.getvalue())
+
+    def test_invoke_asks_nothing_when_it_skips(self):
+        self.add("Subdivision", "SUBSURF")
+
+        result, op, printed, context = self.skip()
+
+        self.assertEqual(result, {"CANCELLED"})
+        self.assertIsNone(op.ng)
+        self.assertEqual(op.reported, [], "a skip is a warning, not an error")
+        self.assertFalse(context.window_manager.asked, "the dialog was opened")
+        self.assertIn("skipped", printed)
+
+    def test_invoke_still_asks_for_a_group_node_in_the_node_editor(self):
+        """The node editor keeps its own answer: nothing selected, nothing done."""
+        space = types.SimpleNamespace(edit_tree=bpy.data.node_groups["LocalGroup"])
+
+        result, op, _, _ = self.skip(_context("NODE_EDITOR", space))
+
+        self.assertEqual(result, {"CANCELLED"})
+        self.assertIn("Select a group node first", op.reported[0][1])
 
 
 if __name__ == "__main__":
