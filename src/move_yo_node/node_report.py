@@ -1,7 +1,6 @@
 import bpy
 from pathlib import Path
 from . import preferences
-from .bat_utils import node_groups_in_blend
 
 REPORT_LABEL = "MYN Report"
 
@@ -21,20 +20,72 @@ COMMENT_WIDTH_MAX = 900.0
 # ---------------------------------------------------------------------------
 
 
-def _analyze_blend_file(path, target_name):
-    from blender_asset_tracer import blendfile
+def _index(path):
+    """What one .blend stores and which libraries it links, as the addon reads it.
 
+    Imported here because ``__init__`` imports this module before it defines
+    ``_file_index``.
+    """
+    from . import _file_index
+
+    return _file_index(path)
+
+
+def _stored_names(path, stored_by_file):
+    """Names one file stores, remembered for the rest of the scan.
+
+    A library outside the project folder is read here, on the one occasion a
+    file links it, and a library that cannot be read stores nothing as far as
+    this scan is concerned.
+    """
+    if path not in stored_by_file:
+        try:
+            stored_by_file[path] = _index(path)[0]
+        except Exception:
+            stored_by_file[path] = set()
+    return stored_by_file[path]
+
+
+def _references(path, stored_by_file):
+    """Every group name one file references, and how it gets it.
+
+    A linked group leaves no block of its own in the file that links it: the
+    file only records the library it links from. So a name is ``local`` when
+    the file stores it, and ``linked`` when a library this file links itself
+    stores it — one hop, never two. A group a linked library reaches through a
+    third file is a reference from that library, not from this one, which is
+    what keeps indirect links out of the report.
+    """
+    stored, linked = _index(path)
+    stored_by_file[path] = stored
+
+    storages = {}
+    for name in stored:
+        storages.setdefault(name, set()).add("local")
+    for library in linked:
+        for name in _stored_names(library, stored_by_file):
+            storages.setdefault(name, set()).add("linked")
+    return storages
+
+
+def _analyze_blend_file(path, target_name, stored_by_file=None):
+    """What one file says about `target_name`.
+
+    `stored_by_file` carries the names the rest of the scan has already read,
+    so a library is read once however many files link it. Left out, this file
+    and the libraries it links are read on the spot.
+    """
     path = path.resolve()
+    if stored_by_file is None:
+        stored_by_file = {}
 
     try:
-        with blendfile.BlendFile(path) as bfile:
-            infos = node_groups_in_blend(bfile)
+        storages = _references(path, stored_by_file)
     except Exception as exc:
         return {
             "path": path,
             "filename": path.name,
             "error": f"{type(exc).__name__}: {exc}",
-            "infos": [],
             "linked_target": False,
             "local_target": False,
             "variants": [],
@@ -43,41 +94,27 @@ def _analyze_blend_file(path, target_name):
 
     target_lower = target_name.lower()
 
-    target_entries = [i for i in infos if i["name"] == target_name]
-    linked_targets = [i for i in target_entries if i["linked"]]
-    local_targets = [i for i in target_entries if not i["linked"]]
-
     # Any other group whose name contains the target name.
-    variant_entries = [
-        i
-        for i in infos
-        if i["name"] != target_name and target_lower in i["name"].lower()
-    ]
-
-    variant_names = sorted({i["name"] for i in variant_entries})
+    variant_names = sorted(
+        name
+        for name in storages
+        if name != target_name and target_lower in name.lower()
+    )
 
     # One entry per group found, so a file holding two copies of the name reads
     # as two lines instead of a sentence about duplicates.
     matches = [
-        {
-            "kind": "exact",
-            "storage": "linked" if info["linked"] else "local",
-            "name": target_name,
-        }
-        for info in target_entries
+        {"kind": "exact", "storage": storage, "name": target_name}
+        for storage in ("local", "linked")
+        if storage in storages.get(target_name, ())
     ]
 
     for variant_name in variant_names:
-        entries = [i for i in variant_entries if i["name"] == variant_name]
-        storages = []
-        if any(not i["linked"] for i in entries):
-            storages.append("local")
-        if any(i["linked"] for i in entries):
-            storages.append("linked")
-        for storage in storages:
-            matches.append(
-                {"kind": "similar", "storage": storage, "name": variant_name}
-            )
+        for storage in ("local", "linked"):
+            if storage in storages[variant_name]:
+                matches.append(
+                    {"kind": "similar", "storage": storage, "name": variant_name}
+                )
 
     matches.sort(
         key=lambda match: (
@@ -91,9 +128,8 @@ def _analyze_blend_file(path, target_name):
         "path": path,
         "filename": path.name,
         "error": None,
-        "infos": infos,
-        "linked_target": bool(linked_targets),
-        "local_target": bool(local_targets),
+        "linked_target": "linked" in storages.get(target_name, ()),
+        "local_target": "local" in storages.get(target_name, ()),
         "variants": variant_names,
         "matches": matches,
     }
@@ -116,11 +152,11 @@ def _entry_line(match, is_current):
 
 
 def _with_session(entries, session):
-    """Add the open file's own entry, which the scan cannot always see.
+    """Add the open file's own entry when the scan does not have it yet.
 
-    A linked group is not stored in the file that links it, so reading that
-    file's blocks finds nothing. The session knows the group is there and
-    whether it comes from a library, so its answer is used for the open file.
+    The scan reads what is on disk, so a group this session holds and has not
+    saved is missing from it. The session knows the group is there and whether
+    it comes from a library, so its answer is used for the open file.
     """
     if not session["found"]:
         return entries
@@ -267,10 +303,16 @@ class MYN_OT_node_group_report(bpy.types.Operator):
         folder = preferences.project_directory(context)
 
         blend_files = sorted(folder.glob("*.blend"))
-        results = [_analyze_blend_file(path, target_name) for path in blend_files]
+        # One index for the whole folder: a library linked by several files is
+        # read once, and a file the scan has already read costs nothing here.
+        stored_by_file = {}
+        results = [
+            _analyze_blend_file(path, target_name, stored_by_file)
+            for path in blend_files
+        ]
 
-        # The session's own copy, which the scan of the open file cannot always
-        # see: a linked group is not stored in the file that links it.
+        # The session's own copy, for a group this session holds and has not
+        # saved: the scan reads the files on disk, where that group is not yet.
         current_ng = bpy.data.node_groups.get(target_name)
         session = {
             "found": current_ng is not None,

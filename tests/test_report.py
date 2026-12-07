@@ -6,7 +6,7 @@ import bpy
 from blender_asset_tracer.blendfile import open_cached
 
 from move_yo_node import bat_utils, node_report
-from tests import MynTestCase
+from tests import MynTestCase, build_fixtures
 
 # What the report knows about the open session when the group is not loaded.
 NO_SESSION = {"found": False, "library": None, "name": ""}
@@ -23,7 +23,6 @@ def _file_result(path, filename, matches=(), error=None):
         "path": path,
         "filename": filename,
         "error": error,
-        "infos": [],
         "matches": list(matches),
     }
 
@@ -91,6 +90,21 @@ class TestNodeReportAnalysis(MynTestCase):
         result = node_report._analyze_blend_file(self.lib, "BaseGroup")
         self.assertEqual(result["matches"], [_match("exact", "local", "BaseGroup")])
 
+    def test_a_linked_target_is_an_exact_linked_match(self):
+        """The file that links the group stores no block of its own for it."""
+        result = node_report._analyze_blend_file(self.main, "TopGroup")
+        self.assertIsNone(result["error"])
+        self.assertTrue(result["linked_target"])
+        self.assertFalse(result["local_target"])
+        self.assertEqual(result["matches"], [_match("exact", "linked", "TopGroup")])
+
+    def test_a_group_reached_through_another_file_is_not_a_match(self):
+        """Direct links only: the user links LocalGroup, never TopGroup."""
+        user = build_fixtures.build_user(self.main, ["LocalGroup"])
+        result = node_report._analyze_blend_file(user, "TopGroup")
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["matches"], [])
+
     def test_a_variant_is_a_similar_match(self):
         result = node_report._analyze_blend_file(self.lib, "Base")
         self.assertEqual(result["matches"], [_match("similar", "local", "BaseGroup")])
@@ -117,20 +131,35 @@ class TestBuildReport(MynTestCase):
 
     def test_title_names_the_target(self):
         text = self._report("TopGroup", self.main.resolve())
-        self.assertEqual(text.splitlines()[0], '# MYN Node Group Report "TopGroup"')
+        self.assertEqual(text.splitlines()[0], '# "TopGroup"')
 
-    def test_the_scanned_count_is_the_second_line(self):
+    def test_the_scanned_count_is_in_the_summary(self):
         text = self._report("TopGroup", self.main.resolve())
-        self.assertEqual(text.splitlines()[1], "2 .blend file(s) scanned")
+        self.assertTrue(text.rstrip().endswith("2 files scanned"))
 
     def test_a_file_is_a_plain_heading(self):
         text = self._report("BaseGroup", self.main.resolve())
         self.assertIn("## SP NodeLib.blend", text)
         self.assertNotIn("### ", text)
 
-    def test_files_without_a_finding_are_left_out(self):
+    def test_a_file_that_links_the_group_is_reported(self):
+        """The miss this scan had: only the file storing the group showed up."""
+        text = self._report("TopGroup", self.main.resolve())
+        self.assertIn("## SP NodeLib.blend", text)
+        self.assertIn("## SP Main.blend", text)
+        self.assertIn('- `exact` `linked` `current session`', text)
+        self.assertIn("Linked : **1**", text)
+
+    def test_a_link_reached_through_another_file_is_left_out(self):
+        build_fixtures.build_user(self.main, ["LocalGroup"])
+        text = self._report("TopGroup", self.main.resolve())
+        self.assertNotIn("SP User.blend", text)
+
+    def test_a_file_that_links_the_library_references_its_groups(self):
+        """Linking the library is a direct reference to every group in it."""
         text = self._report("BaseGroup", self.main.resolve())
-        self.assertNotIn("SP Main.blend", text)
+        self.assertIn("## SP Main.blend", text)
+        self.assertIn('- `exact` `linked` `current session`', text)
 
     def test_a_scan_that_finds_nothing_lists_no_file(self):
         text = self._report("NoSuchGroup", self.main.resolve())
