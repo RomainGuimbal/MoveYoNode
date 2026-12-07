@@ -836,46 +836,34 @@ class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
             self.report({"INFO"}, "No other local Geometry Node groups found")
             return {"FINISHED"}
 
-        # Every framed prefix is a block of its own, apart from the graph being
-        # built, so a glance at the tree keeps the kinds from reading as one
-        # pile. A name matching several prefixes goes to the longest one, so a
-        # prefix may be listed before or after the one it extends; a group
-        # matching none stays loose.
-        blocks: dict[str, list] = {prefix: [] for prefix in FRAMED_PREFIXES}
+        # Every group lands in a frame, so nothing is left loose beside the
+        # blocks: one block per framed prefix, and one unlabelled block for the
+        # groups that match none. A name matching several prefixes goes to the
+        # longest one, so a prefix may be listed before or after the one it
+        # extends.
+        blocks: dict[str | None, list] = {prefix: [] for prefix in FRAMED_PREFIXES}
+        blocks[None] = []
         for ng in local_groups:
-            matched = [p for p in blocks if ng.name.startswith(p)]
-            if matched:
-                blocks[max(matched, key=len)].append(ng)
-        loose = [
-            ng
-            for ng in local_groups
-            if not any(ng.name.startswith(p) for p in FRAMED_PREFIXES)
-        ]
+            matched = [p for p in FRAMED_PREFIXES if ng.name.startswith(p)]
+            blocks[max(matched, key=len) if matched else None].append(ng)
 
-        # The same grid for every block, one under the other, so a framed group
-        # never lands on top of another.
+        # The blocks sit side by side, left to right, in the order above. A
+        # frame sizes itself around its children, which is why its width and
+        # height are written here instead: the block after it starts past them.
         grid_width = 30
         column = 160
         row_height = 500
+        padding = 40
+        gap = 80
 
-        for i, ng in enumerate(loose):
-            node = node_tree.nodes.new("GeometryNodeGroup")
-            node.node_tree = ng
-            row = i // grid_width
-            col = i % grid_width
-            node.location = (cursor.x + col * column, cursor.y - row * row_height)
-
-        # Each block starts where the rows above it end. A frame sizes itself
-        # around its children when it shrinks, so nothing here writes its width
-        # or height: a child's location is relative to its frame, so the offsets
-        # below land exactly that far from it.
-        below = cursor.y - (-(-len(loose) // grid_width)) * row_height
+        left = cursor.x
         for prefix, members in blocks.items():
             if not members:
                 continue
             frame = node_tree.nodes.new("NodeFrame")
-            frame.label = prefix
-            frame.location = (cursor.x, below)
+            if prefix is not None:
+                frame.label = prefix
+            frame.location = (left, cursor.y)
             for i, ng in enumerate(members):
                 node = node_tree.nodes.new("GeometryNodeGroup")
                 node.node_tree = ng
@@ -883,7 +871,11 @@ class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
                 row = i // grid_width
                 col = i % grid_width
                 node.location = (col * column, -row * row_height)
-            below -= (-(-len(members) // grid_width)) * row_height
+            # Written after the children, or the frame fits them again: a child's
+            # location is relative to its frame, so the offsets above hold.
+            frame.width = min(len(members), grid_width) * column + padding
+            frame.height = (-(-len(members) // grid_width)) * row_height
+            left += frame.width + gap
 
         return {"FINISHED"}
 

@@ -292,6 +292,34 @@ class TestReportComment(MynTestCase):
         self.assertEqual(second.text, "# Second")
         self.assertEqual(len(self.comment_nodes()), 1)
 
+    def test_a_framed_anchor_takes_the_comment_into_its_frame(self):
+        frame = self.tree.nodes.new("NodeFrame")
+        frame.location = (1000.0, 500.0)
+        self.anchor.parent = frame
+        self.anchor.location = (0.0, 0.0)
+
+        comment = node_report.report_comment(self.tree, "# Report", self.anchor)
+
+        self.assertEqual(comment.parent.name, frame.name)
+        self.assertEqual(comment.location.x, self.anchor.width + node_report.COMMENT_GAP)
+        self.assertEqual(
+            comment.location_absolute.x,
+            frame.location.x + comment.location.x,
+        )
+
+    def test_a_second_run_moves_the_comment_beside_the_anchor(self):
+        node_report.report_comment(self.tree, "# First", self.anchor)
+        self.anchor.location = (
+            self.anchor.location.x + 400,
+            self.anchor.location.y - 200,
+        )
+        comment = node_report.report_comment(self.tree, "# Second", self.anchor)
+        self.assertEqual(comment.location.y, self.anchor.location.y)
+        self.assertEqual(
+            comment.location.x,
+            self.anchor.location.x + self.anchor.width + node_report.COMMENT_GAP,
+        )
+
     def test_the_anchor_stays_the_active_node(self):
         self.tree.nodes.active = self.anchor
         node_report.report_comment(self.tree, "# Report", self.anchor)

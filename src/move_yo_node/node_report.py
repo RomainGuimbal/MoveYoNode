@@ -241,22 +241,35 @@ def report_comment(tree, text, anchor):
     """The report comment of ``tree``, rewritten when one already exists.
 
     Created to the right of ``anchor`` and top-aligned with it, so it sits
-    beside the node it describes. Only text, width and location are set: the
-    background stays Blender's default one and the height follows the text on
-    its own.
+    beside the node it describes. A tree holds one report, so an existing
+    comment is moved beside ``anchor`` as well: otherwise it would stay beside
+    whichever node was reported first. Only text, width and location are set:
+    the background stays Blender's default one and the height follows the text
+    on its own.
+
+    The comment joins whatever frame holds ``anchor``: a location is read in the
+    parent's space, so a node in a frame reports its offset inside that frame,
+    and a comment left loose in the tree would be placed by that offset as if it
+    were absolute. Set before ``location``: assigning a parent afterwards keeps
+    the node's absolute position and rewrites its location to match.
     """
+    location = (
+        anchor.location.x + anchor.width + COMMENT_GAP,
+        anchor.location.y,
+    )
+
     for node in tree.nodes:
         if node.bl_idname == "NodeComment" and node.label == REPORT_LABEL:
+            node.parent = anchor.parent
             node.text = text
             node.width = _comment_width(text)
+            node.location = location
             return node
 
     comment = tree.nodes.new("NodeComment")
     comment.label = REPORT_LABEL
-    comment.location = (
-        anchor.location.x + anchor.width + COMMENT_GAP,
-        anchor.location.y,
-    )
+    comment.parent = anchor.parent
+    comment.location = location
     comment.width = _comment_width(text)
     comment.text = text
     return comment
