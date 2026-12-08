@@ -1,14 +1,9 @@
 """Sidebar panel in the node editor gathering every operator of the add-on.
 
-One place to run them from: the panel lists what section 3 of the spec calls
-user-facing, as buttons short enough for the sidebar's column. Nothing here
-decides what an operation does — the panel only draws buttons, and every
-operator keeps its own ``poll`` and ``invoke``, so a keymap entry or the search
-menu (which keeps the long labels) behaves exactly as before.
-
-The operators that read the group node selected in the editor are greyed out
-until there is one, which replaces the error they would otherwise report after
-the click. Their section's ``enabled`` flag is the only state this module owns.
+Nothing here decides what an operation does: the panel only draws buttons, and
+each operator keeps its own ``poll`` and ``invoke``, so the keymap and the
+search menu behave as before. Operators that read the selected group node are
+greyed out until there is one, so the click cannot report an error.
 """
 
 import bpy
@@ -16,14 +11,8 @@ import bpy
 # Sidebar tab the panel lives under in the node editor.
 PANEL_CATEGORY = "MYN"
 
-# The operator's own label is written for the search menu, where it has a line
-# of its own ("MYN - Find Node Group Socket Users"); the sidebar has a narrow
-# column, so each button gets a short label here. Blender's convention: an
-# ellipsis when the operator opens a dialog, none when it acts at once.
-#
-# Operators acting on the group node selected in the node editor. Their invoke
-# reports "Select a group node first" when there is none; the panel greys them
-# out instead, before the user has to find that out by clicking.
+# Short labels, because the operator's own label is written for the search menu
+# and has a line to itself; an ellipsis marks one that opens a dialog.
 GROUP_OPERATORS = (
     ("node.myn_move_node_group", "Move to Lib"),
     ("node.myn_rename_node_group", "Rename"),
@@ -32,9 +21,7 @@ GROUP_OPERATORS = (
     ("node.myn_node_group_report", "Report"),
 )
 
-# Operators acting on the open file or on every object rather than on a
-# selection. Their own poll says when they can run, so they are always drawn
-# enabled.
+# File-wide operators: their own poll says when they can run, so drawn enabled.
 ALWAYS_OPERATORS = (
     ("node.myn_migrate_file_to_lib", "Migrate File…"),
     ("node.add_local_geometry_node_groups", "Add Local Groups"),
@@ -53,8 +40,7 @@ class MYN_PT_operators(bpy.types.Panel):
     bl_category = PANEL_CATEGORY
 
     def draw(self, context):
-        # Imported here: __init__ builds this module before its own helpers
-        # exist, so the reuse of its group-node lookup has to wait for the call.
+        # Imported here: __init__ builds this module before its helpers exist.
         from . import _active_group_node
 
         layout = self.layout

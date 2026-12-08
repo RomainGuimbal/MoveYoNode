@@ -1,19 +1,9 @@
 """Push a node group this file stores into the node library file.
 
-Pushing is the publish direction of a move: the group the open file stores
-becomes the library's copy, and the file links it back from there. Two things
-make it more than an append, and both are about what a group's neighbours in
-the library expect to keep pointing at:
-
-* The library may already hold a group under that name, and other groups stored
-  in the library may use it. Replacing it therefore means handing those users
-  over to the new datablock, not dropping the old one.
-* A group node inside the pushed group that points at a group the library
-  stores arrives with its child dropped — a file cannot link a datablock from
-  itself — so it is re-pointed at the library's own copy, and the values and
-  noodles that went with its sockets are put back. Whatever that child uses
-  itself then resolves inside the library, which is what makes a chain of any
-  depth survive the push.
+Pushing publishes: the open file's group becomes the library's copy, and the
+file links it back. A group already stored under that name hands its users to
+the replacement; a child the library stores is re-pointed at the library's own
+copy with its values and noodles, so a chain of any depth survives the push.
 
 Nothing here is undoable: the library and the source are rewritten by a
 background Blender process, so the operator is ``REGISTER`` only.
@@ -26,8 +16,7 @@ import bpy
 from . import preferences
 
 # Marker the background script prints once both stages are done. Its absence is
-# a failure: a generated script that raises never reaches the marker, and
-# Blender exits 0 for that on its own.
+# a failure: Blender exits 0 for a generated script that raised.
 PUSHED = "[pushed] True"
 
 
@@ -39,8 +28,7 @@ def lib_file_path(context=None) -> Path:
 def local_children(ng) -> list[tuple[str, object]]:
     """Group node name and child tree for every node of `ng` that uses a group.
 
-    The child may be ``None``: a group node with no tree has no sockets, so
-    pushing it would store a group that does nothing.
+    The child may be ``None``, which would store a group that does nothing.
     """
     return [
         (node.name, node.node_tree)
@@ -52,34 +40,10 @@ def local_children(ng) -> list[tuple[str, object]]:
 def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
     """Script that stores the group in the library and links it back here.
 
-    Two stages, in this order, and the order is what protects the data:
-
-    1. ``store`` opens the source to read the pushed group — its children, the
-       values and noodles they carry — then opens (or creates) the library and
-       appends the group. A group node whose child was a link *into this
-       library* arrives with the child dropped, because a file cannot link a
-       datablock from itself, and the links that touched that node go with it.
-       The recorded names, values, links and multi-input orders are put back
-       once the append is done; a name, socket or value that resolves nowhere
-       stops the stage before it saves. A dependency the append copies instead
-       of reusing — a child still local to the source — is refused too: that
-       copy would be a second home for a group that has one.
-       A name the library already holds is replaced only when the caller asked
-       for it, and the datablock in the way hands its users over first: the
-       groups stored in the library that use it point at the copy afterwards.
-       A group the library *links from the source being pushed* is that same
-       group, so the link is what the append replaces, and its users follow the
-       same way.
-    2. ``handover`` reopens the source, renames the local copy to free the name,
-       links the group back from the library, moves the users onto the link
-       while the local copy is still alive, then drops it and saves. Removing
-       first frees the tree under the group nodes that point at it.
-
-    Both stages share one process because a Blender startup is a real cost, and
-    it is the order of the saves that matters, not the process boundary: the
-    library is written first, so a failure in the second stage leaves the group
-    stored in both files instead of losing the only copy. Each stage saves once,
-    at its end, so a stage that raises has written nothing.
+    ``store`` runs before ``handover``: the library is written first, so a
+    failure in the second stage leaves the group in both files instead of
+    losing the only copy. Each stage saves once, at its end, so a stage that
+    raises has written nothing.
     """
     return (
         "import bpy, os, re, traceback\n"
@@ -87,11 +51,8 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         f"lib = {str(lib_path)!r}\n"
         f"name = {ng_name!r}\n"
         f"overwrite = {bool(overwrite)!r}\n"
-        # A group node hands its input values to the child's interface, and only
-        # the values it holds itself: a geometry or virtual socket holds
-        # nothing, and an ID socket points at a datablock of the source that the
-        # library has no business storing. Numbers, text, menu identifiers and
-        # the small float vectors survive as plain Python.
+        # A group node passes on only the values it holds itself: a geometry
+        # socket holds none, an ID socket points into the source file.
         "def socket_values(node):\n"
         "    kept = {}\n"
         "    for sock in node.inputs:\n"
@@ -107,13 +68,9 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         "            except (TypeError, ValueError):\n"
         "                continue\n"
         "    return kept\n"
-        # Everything the append will not carry over, read while the source is
-        # the open file: the child each group node uses, whether that child is
-        # still stored in the source, the values its sockets hold, every noodle
-        # of the group, and the order of each multi-input socket's links (which
-        # is an id per link, not the order they are made in). A Viewer is the
-        # exception on the wiring: its sockets are the node editor's own, so the
-        # links that end on one need no rebuilding.
+        # Read while the source is open: what the append will not carry over.
+        # A multi-input socket orders its links by an id, not by when they were
+        # made. A Viewer's sockets are the editor's own, so its links stay.
         "def collect(ng):\n"
         "    children = []\n"
         "    values = {}\n"
@@ -159,9 +116,7 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         "    taken = {ng.name: ng for ng in bpy.data.node_groups}\n"
         "    existing = taken.get(name)\n"
         # A group the library links from the file being pushed is that same
-        # group: the library is about to store it itself, so the link is what
-        # the append replaces. A link from anywhere else would give a group that
-        # already has a home a second one, which is refused.
+        # group: the append replaces the link. Any other origin is refused.
         "    here = os.path.normcase(os.path.normpath(source))\n"
         "    adopted_libs = set()\n"
         "    if existing is not None and existing.library is not None:\n"
@@ -179,26 +134,20 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         "        print('[ERROR] nothing was written')\n"
         "        return False\n"
         "    local_before = {ng.name for ng in bpy.data.node_groups if ng.library is None}\n"
-        # The list handed to data_to is filled in place with the datablocks, so
-        # it is a copy: the name has to stay a name.
+        # data_to is filled in place, so hand it a copy: the name stays a name.
         "    with bpy.data.libraries.load(source, link=False, relative=True) as (_, data_to):\n"
         "        data_to.node_groups = [name]\n"
         "    kept = data_to.node_groups[0]\n"
         "    if kept is None:\n"
         "        print('[ERROR]', name, 'is not stored in', source)\n"
         "        return False\n"
-        # An append copies every dependency that is still local in the source,
-        # and it may also copy a child that is a link into this same library,
-        # where a file cannot point at itself. A copy of a group the library
-        # already stores is merged back onto it, so the library keeps one
-        # datablock per name; a copy of anything else is a second home for a
-        # group that has one, and nothing is written.
+        # An append copies dependencies still local in the source; a copy of a
+        # stored group merges back onto it, and any other copy aborts the push.
         "    copied = [\n"
         "        ng for ng in bpy.data.node_groups\n"
         "        if ng.library is None and ng is not kept and ng.name not in local_before\n"
         "    ]\n"
-        # A copy arrives under a suffixed name, so the datablock it was copied
-        # from is the one that name continues.
+        # A copy arrives with a suffixed name: the name continues the original.
         "    def original(ng):\n"
         "        for candidate in (ng.name, re.sub(r'\\.\\d+$', '', ng.name)):\n"
         "            if candidate in taken:\n"
@@ -212,11 +161,9 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         "    for stray in copied:\n"
         "        stray.user_remap(original(stray))\n"
         "        bpy.data.node_groups.remove(stray)\n"
-        # The child a group node used to point at is gone when that child was a
-        # link into this library, and it cannot be taken back from the file being
-        # pushed either: the group has a home there, and this file would get a
-        # second copy. A child that lives here, or in a third file, is put back
-        # by name.
+        # A child that was a link into this library arrives dropped, because a
+        # file cannot link a datablock from itself, and the pushed file cannot
+        # give it back; any other child returns by name, here or elsewhere.
         "    lost = []\n"
         "    rebuilt = []\n"
         "    for node_name, child_name, was_local in children:\n"
@@ -237,9 +184,7 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         "            print('[ERROR]', name, '.', node_name, 'lost the group it used:', child_name, why)\n"
         "        print('[ERROR] nothing was written: push that group first')\n"
         "        return False\n"
-        # Assigning the tree rebuilt the node's sockets from the child's
-        # interface, which reset every input on it. The recorded values go back
-        # by socket identifier, which still names the socket that carried them.
+        # Assigning the tree reset every input; values return by identifier.
         "    unwritten = []\n"
         "    for node_name in rebuilt:\n"
         "        node = kept.nodes.get(node_name)\n"
@@ -260,9 +205,7 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         "            print('[ERROR]', name, '.', node_name, '.', identifier, 'lost its value:', why)\n"
         "        print('[ERROR] nothing was written: the push cannot restore those values')\n"
         "        return False\n"
-        # The noodles that went with those trees come back the same way, matched
-        # by socket identifier. A link that survived the transfer is already
-        # there and is not made twice.
+        # Noodles come back by identifier; survivors are not made twice.
         "    unwired = []\n"
         "    for from_node, from_socket, to_node, to_socket in wiring:\n"
         "        tail = kept.nodes.get(from_node)\n"
@@ -280,10 +223,7 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         "            print('[ERROR]', name, ': cannot reconnect', tail, 'to', head)\n"
         "        print('[ERROR] nothing was written: the push cannot rebuild those noodles')\n"
         "        return False\n"
-        # The id a link carries is read-only, so the order cannot be written onto
-        # a socket: it is emptied and filled again in the recorded order, which
-        # hands the links ids in that order. A socket already in order is left
-        # alone.
+        # A link's id is read-only: the socket is refilled in recorded order.
         "    unordered = []\n"
         "    for (node_name, identifier), wanted in multi.items():\n"
         "        head = kept.nodes.get(node_name)\n"
@@ -316,18 +256,14 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         "            print('[ERROR]', name, ': cannot restore the order of the links into', where)\n"
         "        print('[ERROR] nothing was written: the push cannot rebuild those groups')\n"
         "        return False\n"
-        # The datablock in the way hands its users over while the copy is alive:
-        # the groups stored in the library that used it use the copy afterwards,
-        # and the copy takes the name back now that nothing holds it.
+        # Users move to the copy while it lives: it then takes the name back.
         "    if existing is not None:\n"
         "        existing.user_remap(kept)\n"
         "        bpy.data.node_groups.remove(existing)\n"
         "        existing = None\n"
         "    kept.name = name\n"
         "    kept.use_fake_user = True\n"
-        # A link into the pushed file whose last user moved is gone; the Library
-        # datablock would stay behind and make the library look like it still
-        # depends on that file.
+        # A stale Library datablock leaves the library looking dependent on it.
         "    for library in adopted_libs:\n"
         "        if not library.users:\n"
         "            bpy.data.libraries.remove(library)\n"
@@ -341,9 +277,7 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
         "    if local is None or local.library is not None:\n"
         "        print('[Nothing]', source, 'does not store', name)\n"
         "        return True\n"
-        # The name is freed before the link is made: a name still taken makes
-        # Blender suffix the linked datablock, and the file is supposed to keep
-        # the name it had.
+        # The name is freed first: a taken name makes Blender suffix the link.
         "    local.name = name + '.myn_pushed'\n"
         "    with bpy.data.libraries.load(lib, link=True, relative=True) as (_, data_to):\n"
         "        data_to.node_groups = [name]\n"
@@ -373,22 +307,14 @@ def _push_script(source_path, lib_path, ng_name, overwrite) -> str:
 def push_ng_to_lib(ng_name: str, overwrite: bool = False) -> bool:
     """Store a group this file keeps locally in the node library.
 
-    The group leaves this file, which ends up linking it from the library, and
-    every other file that referenced the group is repointed at the library. A
-    push of a group that is not stored here is refused rather than performed:
-    linking a group from another file and pushing it would give it a second
-    home.
+    The group leaves this file, which links it back from the library. A group
+    not stored here is refused: linking it from another file gives it a second
+    home. A group node pointing at no group, or at a child still local to this
+    file, is refused before anything is written: the append would copy that
+    child; push the child first, or run the migration.
 
-    Two things are refused before anything is written, because the append
-    cannot carry them: a group node pointing at no group, and one whose child
-    is still local to this file — the append would copy that child into the
-    library, giving a group that has a home a second one. Push the child first,
-    or convert the file with the migration, which moves the whole file.
-
-    `overwrite` replaces the datablock the library already stores under this
-    name. Its users inside the library follow the copy, so the groups stored
-    there that use it keep pointing at a group of that name. Without it, such a
-    clash is refused: the library is not written at all.
+    `overwrite` replaces the datablock the library stores under this name, its
+    users following the copy; without it such a clash is refused.
     """
     # Imported here because __init__ imports this module before it defines them.
     from . import (
@@ -419,9 +345,8 @@ def push_ng_to_lib(ng_name: str, overwrite: bool = False) -> bool:
         print(f"{RED}[Push] {lib.name} is the node library itself{RESET}")
         return False
 
-    # The pushed group keeps using whatever its group nodes point at; a node
-    # with no tree has no sockets to keep, and a child stored here would be
-    # copied into the library instead of staying where it lives.
+    # The pushed group keeps using whatever its group nodes point at; a child
+    # stored here would be copied into the library instead of staying here.
     for node_name, child in local_children(pushed):
         if child is None:
             print(f"{RED}[Push] {ng_name}: '{node_name}' points at no group{RESET}")
@@ -434,8 +359,7 @@ def push_ng_to_lib(ng_name: str, overwrite: bool = False) -> bool:
             return False
 
     # A name the library already stores is what `overwrite` is about; the script
-    # checks the same thing, this only spares the user a Blender startup. A
-    # library that cannot be read is left to the script as well.
+    # checks the same thing, this only spares the user a Blender startup.
     if lib.is_file():
         try:
             stored, _ = _file_index(lib)
@@ -448,8 +372,7 @@ def push_ng_to_lib(ng_name: str, overwrite: bool = False) -> bool:
             )
             return False
 
-    # Read while this file still stores the group: afterwards a link into it no
-    # longer says which groups it held.
+    # Read before the push: a link into the group no longer names its groups.
     followers = referencing_files(ng_name)
 
     if not _script_succeeded(
@@ -468,9 +391,7 @@ def push_ng_to_lib(ng_name: str, overwrite: bool = False) -> bool:
 def _skip(why: str) -> None:
     """Report a call with nothing to push: a warning on the console, not an error.
 
-    The operator is reachable from the modifier tab of the properties editor,
-    where whichever modifier is active gets the call, so a modifier that holds
-    no geometry node group is named and left alone rather than failed.
+    The modifier tab hands the call to any modifier, so a wrong one is skipped.
     """
     from . import BLUE, RESET
 
@@ -480,13 +401,9 @@ def _skip(why: str) -> None:
 def modifier_group(context) -> bpy.types.NodeTree | None:
     """The group the object's active modifier drives, or None.
 
-    This is the modifier tab's answer to the node editor's active group node:
-    the tab shows one modifier, so pushing from there pushes the group that
-    modifier drives. Anything else is skipped rather than refused — no active
-    object, no active modifier, a modifier that is not a node modifier, one
-    with no group, and one whose group is not a geometry tree. A ``NODES``
-    modifier accepts any tree, a shader tree included, so the tree is what says
-    whether this is geometry work.
+    This is the modifier tab's answer to the node editor's active group node;
+    anything else is skipped, not refused. A ``NODES`` modifier accepts any
+    tree, a shader tree included, so the tree says whether this is geometry.
     """
     obj = context.object
     if obj is None:
@@ -540,8 +457,7 @@ class MYN_OT_push_node_group(bpy.types.Operator):
         if context.area.type == "NODE_EDITOR":
             return True
         # The modifier tab shows one modifier at a time and the operator takes
-        # that modifier's group; the other tabs of the properties editor have
-        # no such modifier to read.
+        # that modifier's group; the other tabs have no such modifier to read.
         return (
             context.area.type == "PROPERTIES"
             and context.space_data.context == "MODIFIER"
@@ -591,8 +507,7 @@ class MYN_OT_push_node_group(bpy.types.Operator):
             col.separator()
             col.label(text=self.note, icon="ERROR")
         col.separator()
-        # Always drawn: a tick that only appears once the library already stores
-        # the name is one nobody finds before the refusal tells them about it.
+        # Always drawn: a tick hidden until a refusal is one nobody finds.
         col.prop(self, "overwrite")
         col.separator()
         col.label(text="This file links the group back from the library.")
@@ -605,9 +520,8 @@ class MYN_OT_push_node_group(bpy.types.Operator):
 
         _set_cursor("WAIT")
         try:
-            # The push appends what is on disk in another process: flush this
-            # session's work first, or the version pushed is not the one on
-            # screen.
+            # The push appends what is on disk in another process, so save
+            # this session's work first or push another version than shown.
             bpy.ops.wm.save_mainfile()
             ok = push_ng_to_lib(name, overwrite=self.overwrite)
         finally:

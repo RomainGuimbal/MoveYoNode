@@ -1,30 +1,24 @@
 import bpy
 from pathlib import Path
-from . import preferences
 
 REPORT_LABEL = "MYN Report"
 
 # Gap between the scanned group node and its report, in node-editor units.
 COMMENT_GAP = 60.0
 
-# Width guess for a comment holding report lines, kept within readable bounds.
-# The node wraps long lines and its height follows the text, so only the width
-# is set.
+# Width guess per character: only the width is set, as height follows the text.
 COMMENT_PX_PER_CHAR = 7.4
 COMMENT_WIDTH_MIN = 320.0
 COMMENT_WIDTH_MAX = 900.0
 
 
-# ---------------------------------------------------------------------------
 # Report analysis
-# ---------------------------------------------------------------------------
 
 
 def _index(path):
     """What one .blend stores and which libraries it links, as the addon reads it.
 
-    Imported here because ``__init__`` imports this module before it defines
-    ``_file_index``.
+    Imported here: ``__init__`` defines ``_file_index`` after this module.
     """
     from . import _file_index
 
@@ -34,9 +28,7 @@ def _index(path):
 def _stored_names(path, stored_by_file):
     """Names one file stores, remembered for the rest of the scan.
 
-    A library outside the project folder is read here, on the one occasion a
-    file links it, and a library that cannot be read stores nothing as far as
-    this scan is concerned.
+    An unreadable library stores nothing; one outside the folder is read here.
     """
     if path not in stored_by_file:
         try:
@@ -47,14 +39,9 @@ def _stored_names(path, stored_by_file):
 
 
 def _references(path, stored_by_file):
-    """Every group name one file references, and how it gets it.
-
-    A linked group leaves no block of its own in the file that links it: the
-    file only records the library it links from. So a name is ``local`` when
-    the file stores it, and ``linked`` when a library this file links itself
-    stores it — one hop, never two. A group a linked library reaches through a
-    third file is a reference from that library, not from this one, which is
-    what keeps indirect links out of the report.
+    """Every group name one file references, and how it gets it: ``local`` when
+    the file stores it, ``linked`` when a library it links does, one hop only
+    so indirect links stay out of the report.
     """
     stored, linked = _index(path)
     stored_by_file[path] = stored
@@ -69,11 +56,8 @@ def _references(path, stored_by_file):
 
 
 def _analyze_blend_file(path, target_name, stored_by_file=None):
-    """What one file says about `target_name`.
-
-    `stored_by_file` carries the names the rest of the scan has already read,
-    so a library is read once however many files link it. Left out, this file
-    and the libraries it links are read on the spot.
+    """What one file says about `target_name`; `stored_by_file` carries the
+    names already read, so a library is read once however many files link it.
     """
     path = path.resolve()
     if stored_by_file is None:
@@ -101,8 +85,7 @@ def _analyze_blend_file(path, target_name, stored_by_file=None):
         if name != target_name and target_lower in name.lower()
     )
 
-    # One entry per group found, so a file holding two copies of the name reads
-    # as two lines instead of a sentence about duplicates.
+    # One entry per group found, so duplicates read as two lines.
     matches = [
         {"kind": "exact", "storage": storage, "name": target_name}
         for storage in ("local", "linked")
@@ -135,9 +118,7 @@ def _analyze_blend_file(path, target_name, stored_by_file=None):
     }
 
 
-# ---------------------------------------------------------------------------
 # Report text
-# ---------------------------------------------------------------------------
 
 
 def _entry_line(match, is_current):
@@ -154,9 +135,7 @@ def _entry_line(match, is_current):
 def _with_session(entries, session):
     """Add the open file's own entry when the scan does not have it yet.
 
-    The scan reads what is on disk, so a group this session holds and has not
-    saved is missing from it. The session knows the group is there and whether
-    it comes from a library, so its answer is used for the open file.
+    The scan reads disk, so an unsaved group of this session is missing.
     """
     if not session["found"]:
         return entries
@@ -172,12 +151,8 @@ def _with_session(entries, session):
 
 
 def build_report(target_name, results, current_path, session):
-    """Render a scan as Markdown, the form a comment node shows.
-
-    A heading per file, a bullet per group found in it, and a two-line summary.
-    Files that say nothing about the target are left out: a list where most
-    headings carry nothing buries the ones that do, and their count is still on
-    the second line.
+    """Render a scan as Markdown, the form a comment node shows; silent files
+    are left out so they cannot bury the ones that say something about it.
     """
     lines = [
         f'# "{target_name}"'
@@ -223,9 +198,7 @@ def build_report(target_name, results, current_path, session):
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------------------
 # Comment node holding the report
-# ---------------------------------------------------------------------------
 
 
 def _comment_width(text):
@@ -240,18 +213,9 @@ def _comment_width(text):
 def report_comment(tree, text, anchor):
     """The report comment of ``tree``, rewritten when one already exists.
 
-    Created to the right of ``anchor`` and top-aligned with it, so it sits
-    beside the node it describes. A tree holds one report, so an existing
-    comment is moved beside ``anchor`` as well: otherwise it would stay beside
-    whichever node was reported first. Only text, width and location are set:
-    the background stays Blender's default one and the height follows the text
-    on its own.
-
-    The comment joins whatever frame holds ``anchor``: a location is read in the
-    parent's space, so a node in a frame reports its offset inside that frame,
-    and a comment left loose in the tree would be placed by that offset as if it
-    were absolute. Set before ``location``: assigning a parent afterwards keeps
-    the node's absolute position and rewrites its location to match.
+    A tree holds one report, so an existing one is moved beside ``anchor`` too.
+    Only text, width and location are set, never the background or height. The
+    parent is set before the location, which a parent set later rewrites.
     """
     location = (
         anchor.location.x + anchor.width + COMMENT_GAP,
@@ -275,13 +239,11 @@ def report_comment(tree, text, anchor):
     return comment
 
 
-# ---------------------------------------------------------------------------
 # Operator
-# ---------------------------------------------------------------------------
 
 
 class MYN_OT_node_group_report(bpy.types.Operator):
-    """Scan every .blend file in the current folder for a node group"""
+    """Scan every .blend file of the project for a node group"""
 
     bl_idname = "node.myn_node_group_report"
     bl_label = "MYN - Node Group Report"
@@ -313,19 +275,19 @@ class MYN_OT_node_group_report(bpy.types.Operator):
             return {"CANCELLED"}
 
         current_path = Path(bpy.data.filepath).resolve()
-        folder = preferences.project_directory(context)
 
-        blend_files = sorted(folder.glob("*.blend"))
-        # One index for the whole folder: a library linked by several files is
-        # read once, and a file the scan has already read costs nothing here.
+        # Imported here: __init__ defines the file list after importing us.
+        from . import _scanned_files
+
+        blend_files = _scanned_files(context)
+        # One index for the whole folder, so a shared library is read once.
         stored_by_file = {}
         results = [
             _analyze_blend_file(path, target_name, stored_by_file)
             for path in blend_files
         ]
 
-        # The session's own copy, for a group this session holds and has not
-        # saved: the scan reads the files on disk, where that group is not yet.
+        # The session's own copy, for a group it holds and has not saved yet.
         current_ng = bpy.data.node_groups.get(target_name)
         session = {
             "found": current_ng is not None,

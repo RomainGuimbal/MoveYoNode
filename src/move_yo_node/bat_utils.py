@@ -1,8 +1,6 @@
 from pathlib import Path
 
-# ---------------------------------------------------------------------------
 # Low-level BAT helpers
-# ---------------------------------------------------------------------------
 
 def safe_get(block, path, default=None):
     """Read a field from a BAT BlendFileBlock without raising on missing fields."""
@@ -44,12 +42,9 @@ def local_node_group_name(block):
 
 
 def library_filepath(parent, name):
-    """
-    Absolute path of a library reference, resolved against the linking file.
-
-    Blender writes the path either relative to the .blend ("//SP NodeLib.blend")
-    or absolute; the relative form is what keeps a project folder working after
-    it is moved, so both have to be honoured.
+    """Absolute path of a library reference, resolved against the linking file:
+    Blender writes it relative ("//NodeLib.blend") or absolute, and both
+    forms have to be honoured, as a project folder must survive being moved.
     """
     try:
         if name.startswith("//"):
@@ -64,11 +59,8 @@ def library_filepath(parent, name):
 
 
 def library_path(block):
-    """
-    Return the source library path for a linked datablock, or None if local.
-
-    bNodeTree has no top-level 'lib' field; the library pointer lives in the
-    embedded ID struct, so it must be read as (b"id", b"lib").
+    """Source library path of a linked datablock, or None if it is local;
+    bNodeTree has no top-level 'lib'; the pointer sits in (b"id", b"lib").
     """
     lib = safe_pointer(block, (b"id", b"lib"))
     if lib is None:
@@ -82,16 +74,8 @@ def library_path(block):
 
 
 def node_groups_in_blend(bfile):
-    """
-    Collect all node group datablocks in one .blend file.
-
-    Returns a list of dicts:
-        name, linked, library
-
-    Linked node groups are not stored as NT blocks in the referencing file, so
-    the libraries they come from are reported separately under the name of the
-    library file. Callers that need "does this file reference group X" should
-    check the library list rather than expecting an NT block.
+    """Collect every node group datablock of one .blend as name/linked/library
+    dicts; a linked group leaves no NT block in the file that links it.
     """
     infos = []
 

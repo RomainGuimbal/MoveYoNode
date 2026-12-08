@@ -1,8 +1,4 @@
-"""Tests for find_users() — the socket-usage analysis.
-
-find_users() must stay pure analysis so it works in --background. Opening
-windows is the caller's job (open_pinned_windows).
-"""
+"""Tests for find_users() — the socket-usage analysis."""
 
 import bpy
 
@@ -97,8 +93,7 @@ class TestReportUsers(MynTestCase):
 
 
 class TestSocketNames(MynTestCase):
-    """The socket dropdown is filled from here, so the names must match what
-    find_users() later looks up on the parent's group node."""
+    """The dropdown is filled from here; find_users() looks the names up again."""
 
     def setUp(self):
         super().setUp()

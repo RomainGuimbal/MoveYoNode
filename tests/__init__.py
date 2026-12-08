@@ -1,13 +1,5 @@
-"""Test harness for move_yo_node.
-
-The addon imports bpy, so tests must run inside Blender. This module provides:
-
-  * ``MynTestCase`` — a unittest.TestCase that builds a fresh library-shaped
-    project in a temporary directory and points the addon preferences at it.
-  * ``run_tests.py`` at the repo root — the entry point that launches Blender.
-
-Every Blender process started here uses ``--factory-startup`` so the user's
-preferences are never read or written.
+"""Test harness for move_yo_node, whose tests need bpy and so run in Blender.
+Every process here uses ``--factory-startup``: preferences are never written.
 """
 
 import shutil
@@ -18,9 +10,7 @@ from pathlib import Path
 
 import bpy
 
-# This file lives at <repo>/tests/__init__.py. The repo root goes on sys.path so
-# `tests` imports as a package, src/ so the add-on imports. Both are derived from
-# __file__ — no absolute path is written.
+# Both paths below are derived from __file__, so no absolute path is written.
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 SRC_DIR = REPO_ROOT / "src"
@@ -56,8 +46,7 @@ class MynTestCase(unittest.TestCase):
 
     prefix = "SP"
 
-    #: Whether ``setUp`` builds the library-shaped project. Tests about the
-    #: single-library transition build their own files instead.
+    #: Whether ``setUp`` builds the library project; the transition tests don't.
     build_project = True
 
     def setUp(self):
@@ -75,10 +64,11 @@ class MynTestCase(unittest.TestCase):
         cfg = preferences.settings()
         self._saved = {
             "project_directory": cfg.project_directory,
-            "file_prefix": cfg.file_prefix,
+            "lib_file": cfg.lib_file,
         }
         cfg.project_directory = str(self.tmpdir)
-        cfg.file_prefix = self.prefix
+        # The preference names that file; no other setting depends on the name.
+        cfg.lib_file = str(self.tmpdir / f"{self.prefix} {preferences.LIB_FILE_WORD}.blend")
         self.addCleanup(self._restore_prefs)
 
     def _restore_prefs(self):
@@ -108,11 +98,8 @@ class MynTestCase(unittest.TestCase):
         return tree.nodes[node_name]
 
     def disk_groups(self, path) -> dict[str, str | None]:
-        """Node groups actually stored in a .blend on disk.
-
-        Returns name -> library path (None when the group is local to the file).
-        Read with Blender Asset Tracer, so the answer comes from the bytes on
-        disk rather than from whatever the current session happens to hold.
+        """Node groups a .blend on disk really stores, read with BAT, not the
+        session: name -> library path, None when the group is local to the file.
         """
         from blender_asset_tracer.blendfile import open_cached
 
@@ -125,6 +112,21 @@ class MynTestCase(unittest.TestCase):
 
         with open_cached(Path(path)) as bfile:
             return set(bat_utils.libraries_in_blend(bfile))
+
+    def store_library_outside(self, folder) -> Path:
+        """Store the library in `folder`, away from the files that link it.
+        Moved while the main file is open, so the session repoints its library
+        path before the save; the preference then names it where it now is.
+        """
+        self.open_file(self.main)
+        folder = Path(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        moved = Path(shutil.move(str(self.lib), str(folder / self.lib.name)))
+        bpy.data.libraries[0].filepath = bpy.path.relpath(str(moved))
+        bpy.ops.wm.save_mainfile()
+        preferences.settings().lib_file = str(moved)
+        self.lib = moved
+        return moved
 
 
 def load_tests(loader, standard_tests, pattern):

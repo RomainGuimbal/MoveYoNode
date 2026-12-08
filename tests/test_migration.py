@@ -1,10 +1,6 @@
 """Tests for the single-library transition.
-
-The transition takes every node group a file stores locally and puts it in the
-library file, leaving the file linking them from there. Assertions about the
-result are made against the bytes on disk, because the work happens in a
-background Blender process; assertions that need a live session reopen the file
-first.
+Groups a file stores move to the library, and assertions read the bytes on
+disk, as the work runs in a background Blender process.
 """
 
 import io
@@ -22,9 +18,7 @@ GROUPS = {"LeafGroup", "MidGroup", "TopGroup", "ShaderGroup"}
 
 def socket_order(tree, node_name: str) -> list[str]:
     """Names of the nodes feeding a multi-input socket, in the order it shows.
-
-    A multi-input socket lays its links out by the id each one carries, so the
-    order is not the order the links appear in nor the order they were made.
+    Links are laid out by the id each carries, not the order they were made.
     """
     into = tree.nodes[node_name].inputs[0]
     links = sorted(
@@ -246,14 +240,7 @@ class TestRefusals(MigrationTestCase):
 
 class TestSuffixedNames(MigrationTestCase):
     """A file storing both `X` and its own `X.001` is refused, not converted.
-
-    Storing a group appends it, and an append copies every dependency that is
-    still local alongside it; those copies are merged back onto the group they
-    came from by name, a copy of `X` arriving as `X.001`. Blender bumps the
-    number instead of nesting it, so the copy of a group *named* `X.001`
-    arrives as `X.002`, inside the pattern of `X`. No pass keeps such a pair
-    apart, so the run stops with a message instead of folding two groups
-    together or dying on a datablock it already removed.
+    Blender bumps the number instead of nesting: no pass keeps such a pair apart.
     """
 
     def add_suffixed_pair(self) -> None:
@@ -303,13 +290,7 @@ class TestSuffixedNames(MigrationTestCase):
 
 class TestDependencyAlreadyStored(MynTestCase):
     """A group whose child the library already stores.
-
-    The source can only reach that child through a link into the library, and a
-    file cannot link a datablock from itself, so the copy arrives with the child
-    dropped. The name is the only thing that survives the transfer, and
-    re-pointing the copy at the library's own datablock is what keeps the group
-    usable. This is the ordinary case: the file was linked to the library long
-    before it is converted, so its dependencies are already stored.
+    The copy arrives with the child dropped, so it is repointed by name.
     """
 
     build_project = False
@@ -335,8 +316,7 @@ class TestDependencyAlreadyStored(MynTestCase):
         leaf.use_fake_user = True
         bpy.ops.wm.save_as_mainfile(filepath=str(self.lib))
 
-        # The file being converted links it from the library, and stores a group
-        # that uses it plus an object, so the group has a user to follow.
+        # The file links it and stores a group using it, so it has a user.
         bpy.ops.wm.read_factory_settings(use_empty=True)
         with bpy.data.libraries.load(
             str(self.lib), link=True, relative=True
@@ -428,11 +408,7 @@ class TestDependencyAlreadyStored(MynTestCase):
 
 class TestViewerNode(MynTestCase):
     """A link ending on a Viewer is the node editor's, not the file's.
-
-    Blender builds a Viewer's sockets on demand and refuses to have them added
-    through the API, so they cannot be reconnected the way a group node's links
-    are, and they do not need to be: the editor rebuilds what it shows. One such
-    link used to refuse the whole run, which left the file unmigrated.
+    Blender builds a Viewer's sockets on demand, so their links are left out.
     """
 
     build_project = False
@@ -442,8 +418,7 @@ class TestViewerNode(MynTestCase):
         self.lib = self.tmpdir / f"{self.prefix} NodeLib.blend"
         self.source = self.tmpdir / f"{self.prefix} Main.blend"
 
-        # The library already holds the primitive, so the group node in the file
-        # reaches it through a link and loses its child on the way in.
+        # The library holds the primitive, so the group node loses its child.
         bpy.ops.wm.read_factory_settings(use_empty=True)
         leaf = bpy.data.node_groups.new("LeafGroup", "GeometryNodeTree")
         leaf.interface.new_socket(
@@ -511,11 +486,7 @@ class TestViewerNode(MynTestCase):
 
 class TestMultiInputOrder(MynTestCase):
     """A multi-input socket orders its links by an id each link carries.
-
-    The append keeps that id on the links that survive the transfer, and a link
-    made again lands at the end, so a socket that both kept and lost links used
-    to come back reordered. Join Geometry is where it shows: the group nodes on
-    it lose their child and are wired again, a plain node beside them does not.
+    Ids survive the append; a link made again lands at the end, so order slips.
     """
 
     build_project = False
@@ -525,8 +496,7 @@ class TestMultiInputOrder(MynTestCase):
         self.lib = self.tmpdir / f"{self.prefix} NodeLib.blend"
         self.source = self.tmpdir / f"{self.prefix} Main.blend"
 
-        # The library already holds the primitive, so every group node in the
-        # file reaches it through a link and loses its child on the way in.
+        # The library holds it, so every group node here loses its child too.
         bpy.ops.wm.read_factory_settings(use_empty=True)
         leaf = bpy.data.node_groups.new("LeafGroup", "GeometryNodeTree")
         leaf.interface.new_socket(
@@ -568,14 +538,11 @@ class TestMultiInputOrder(MynTestCase):
             node.name = name
             leaves[name] = node
 
-        # A plain link first, then group nodes around and after it: the socket
-        # keeps that one link and has the other three made again.
+        # A plain link first, then group nodes round it: that link is kept.
         for tail in (leaves["LeafA"], mover, leaves["LeafB"], leaves["LeafC"]):
             mid.links.new(tail.outputs[0], join.inputs[0])
 
-        # Group nodes alone, then two of them swapped: the order the socket
-        # shows is not the order the links were made in, and every link is
-        # rebuilt, so nothing but the recorded order can keep it.
+        # Two swapped group nodes: only the recorded id keeps their order.
         into = ordered.inputs[0]
         for name in ("LeafA", "LeafB", "LeafC"):
             mid.links.new(leaves[name].outputs[0], into)
@@ -589,8 +556,7 @@ class TestMultiInputOrder(MynTestCase):
         )
         first.swap_multi_input_sort_id(last)
 
-        # An object drives the group, so it has a user to follow the link and
-        # the converted file still resolves it afterwards.
+        # An object drives the group, so it has a user to follow the link.
         mesh = bpy.data.meshes.new("Quad")
         mesh.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
         driven = bpy.data.objects.new("Driven", mesh)
@@ -638,17 +604,11 @@ class TestMultiInputOrder(MynTestCase):
 
 
 class TestAdoption(MigrationTestCase):
-    """A library that links a group from the file being converted takes it over.
-
-    This is what makes the order of the conversion free: a group moved into the
-    library keeps using whatever it used, wherever that lived, and the file that
-    held the dependency is converted later.
-    """
+    """A library that links a group from the file being converted takes it over."""
 
     def setUp(self):
         super().setUp()
-        # A library that already uses LeafGroup, linked from the file it will
-        # end up storing: the case the conversion has to recognise as its own.
+        # A library that already uses LeafGroup, linked from the file it stores.
         bpy.ops.wm.read_factory_settings(use_empty=True)
         with bpy.data.libraries.load(
             str(self.source), link=True, relative=True
@@ -694,11 +654,7 @@ class TestAdoption(MigrationTestCase):
 
 class TestFollowers(MigrationTestCase):
     """The files that use the groups *through* the converted file follow them.
-
-    A group is not used only by the file that stores it. The other files link it
-    from there, so converting the source moves the groups out from under them:
-    those links have to be repointed at the library, or the group nodes they
-    feed come back without a tree.
+    Their links are repointed, or the group nodes they feed lose their tree.
     """
 
     def setUp(self):
@@ -758,10 +714,7 @@ class TestFollowers(MigrationTestCase):
 
     def test_a_file_holding_its_own_copy_is_left_alone(self):
         """A local group of the same name is not known to be the migrated one.
-
-        Such a file references the group through the converted file, but the
-        datablock it holds is its own: replacing it with the link would hand it
-        a different tree under the name it kept.
+        The datablock it holds is its own: a link would hand it another tree.
         """
         other = self.tmpdir / f"{self.prefix} Local.blend"
         bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -769,8 +722,7 @@ class TestFollowers(MigrationTestCase):
             str(self.source), link=True, relative=True
         ) as (_, data_to):
             data_to.node_groups = ["ShaderGroup"]
-        # A linked group nothing uses is dropped on save, and this file has to
-        # keep linking one group from the converted file.
+        # A linked group nothing uses is dropped on save, so it needs a user.
         material = bpy.data.materials.new("LocalShader")
         material.node_tree.nodes.new("ShaderNodeGroup").node_tree = data_to.node_groups[
             0
@@ -786,8 +738,7 @@ class TestFollowers(MigrationTestCase):
         mine.use_fake_user = True
         mine.nodes.new("GeometryNodeSetPosition").name = "MineOnly"
         bpy.ops.wm.save_as_mainfile(filepath=str(other))
-        # The migration never rewrites the file the session has open: that file
-        # is the one it converts, so it is what stays open.
+        # The migration never rewrites the open file: it converts and keeps it.
         self.open_source()
 
         self.migrate()
@@ -814,8 +765,7 @@ class TestRegistration(MynTestCase):
             migration.MYN_OT_migrate_file_to_lib.bl_idname,
             "node.myn_migrate_file_to_lib",
         )
-        # The class object is not exposed on bpy.types in 5.x; the operator is
-        # what the user actually calls, so that is what the test checks.
+        # Not exposed on bpy.types in 5.x, so the operator is what is checked.
         self.assertTrue(
             hasattr(bpy.ops.node, "myn_migrate_file_to_lib"),
             "the operator was never registered",

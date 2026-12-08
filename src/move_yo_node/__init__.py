@@ -1,8 +1,7 @@
 """move_yo_node — manage the node groups of a project of .blend files.
 
-One file, "<prefix> NodeLib.blend", stores the project's node groups; every
-other .blend links the groups it uses from there. Moving a node group means:
-store it in that library and relink every file that referenced it.
+One file, the node library, stores the project's groups; every other .blend
+links them. The library is a preference: it need not sit beside those files.
 """
 
 import hashlib
@@ -41,8 +40,7 @@ def resolve_library_path(ng: bpy.types.NodeTree) -> str | None:
 def file_contains_node_group(filepath, ng_name: str) -> bool:
     """True if the file stores the group or links a library that stores it.
 
-    A file that could not be parsed answers True: it might reference the group,
-    and skipping it would leave a link pointing at the old location.
+    An unparsed file answers True: skipping it would leave a stale link.
     """
     return Path(filepath) in referencing_files(ng_name)
 
@@ -56,8 +54,7 @@ def _blender_command(*args) -> list[str]:
         preferences.blender_binary(),
         "--background",
         "--factory-startup",
-        # A generated script that does not compile must fail loudly: without
-        # this, Blender exits 0 and the missing marker is the only evidence.
+        # A script that does not compile must fail loudly: it exits 0 otherwise.
         "--python-exit-code",
         "1",
         *args,
@@ -88,33 +85,10 @@ def _run_blender_script(script: str, echo_prefix: str = "[") -> subprocess.Compl
 def _move_group_script(source_path, target_filepath, ng_name):
     """Script that takes the group out of `source_path`, which ends up linking it.
 
-    Two stages, in this order, and the order is what matters:
-
-    1. The target stores the group. It is *appended*, not linked and made
-       local afterwards: appending makes the named datablock local while
-       leaving the groups it uses linked where they already live, which keeps
-       the moved group's own group nodes pointing at their own homes. Forcing
-       the whole chain local and then dropping it (the earlier approach) leaves
-       the group's own group nodes pointing at nothing. When the target already
-       links the group, its group nodes use that link, so the append produces a
-       second datablock, the users are moved onto it and the link goes: the
-       target stores the group exactly once. An append also copies any
-       dependency that is still local in the source, so the target is checked
-       for extra local groups before it is saved and the stage refuses rather
-       than write them.
-    2. The old home hands its users over: the group is linked from the target
-       first, so the users have something to be moved onto while the local copy
-       is still alive, then ``user_remap`` runs, then the local copy is dropped
-       and the file is saved. Removing first frees the datablock under the
-       group nodes that point at it, which loses them. A file that only stored
-       the group has no users to hand over, so the link is dropped on save and
-       the group is simply gone from here — the expected end state.
-
-    Both stages share one process because a Blender startup is a real cost,
-    and it is the order of the steps, not the process boundary, that protects
-    the data: if the second stage fails, the group is stored in both files and
-    nothing is lost. Each stage saves once, at its end, so a stage that raises
-    has written nothing.
+    The target *appends*, keeping the moved group's own group nodes linked;
+    forcing the chain local leaves them pointing at nothing. The old home then
+    links, ``user_remap``s, then drops its copy: removing first frees the
+    datablock under the nodes pointing at it. Each stage saves at its end.
     """
     return (
         "import bpy, os, traceback\n"
@@ -137,9 +111,7 @@ def _move_group_script(source_path, target_filepath, ng_name):
         "    if appended is None:\n"
         "        print('[ERROR]', name, 'is not stored in', source)\n"
         "        return False\n"
-        # An append copies every dependency that is still local in the source.
-        # That is the one thing a move must never do, so it is checked before
-        # the save and refused instead: nothing is written, both files intact.
+        # An append drags still-local dependencies in: refuse before the save.
         "    pointer = appended.as_pointer()\n"
         "    dragged = [ng.name for ng in bpy.data.node_groups if ng.library is None"
         " and ng.as_pointer() != pointer and ng.name not in local_before]\n"
@@ -203,14 +175,9 @@ def link_node_group(target_filepath, ng_name: str):
 def _remap_script(files, ng_name, parent_file, new_name=None):
     """Script that relinks (and optionally renames) a group in several files.
 
-    The replacement is loaded *before* the stale datablock is touched, so the
-    group nodes always have a live tree to point at. Removing first would free
-    the datablock while nodes still reference it, which loses the users and
-    raises ``StructRNA ... has been removed``.
-
-    A file is skipped only when it already resolves the group from `parent_file`
-    under the final name. Being linked is not enough: a link to the *old* home
-    is exactly what the pass exists to repoint.
+    The replacement is loaded *before* the stale datablock is touched, or the
+    nodes lose their tree and ``StructRNA ... has been removed`` follows. A
+    file already resolving the group from `parent_file` is skipped.
     """
     return (
         "import bpy, os, traceback\n"
@@ -265,11 +232,7 @@ def _size(path) -> int:
 def _run_in_parallel(files, script_factory, max_workers=None):
     """Split files across a few Blender processes and run them concurrently.
 
-    Each process costs about half a second of Blender startup before it does
-    anything, so the batch is spread over the cores up to a ceiling. The
-    biggest files are handed out first and each one goes to the least loaded
-    chunk: a single large file must not end up trailing behind the others in
-    the same process.
+    Startup costs half a second each, so the batch spreads over the cores.
     """
     if not files:
         return
@@ -291,20 +254,27 @@ def all_blend_files(context=None) -> list[Path]:
     return sorted(directory.glob("*.blend"), key=lambda p: p.name)
 
 
+def _scanned_files(context=None) -> list[Path]:
+    """Every .blend the reference index reads.
+
+    The library is added when it lives outside the project directory: it stores
+    the groups the project files link, so leaving it out reports no user.
+    """
+    files = [path.resolve() for path in all_blend_files(context)]
+    library = preferences.lib_file_path(context).resolve()
+    if library.is_file() and library not in files:
+        files.append(library)
+    return files
+
+
 # Key under which group_references() reports files it could not parse.
 UNREADABLE = "\0unreadable"
 
-# What one file contributes to the reference index, kept between calls: reading
-# a .blend is the slowest part of an operation, and the answer only changes when
-# the file does. Keyed on the file's stat, so a rewrite — by this add-on or by
-# the user — invalidates that one entry and nothing else.
+# What one file contributes to the index, kept between calls: reading is slow.
 _index_cache: dict[Path, tuple[tuple[int, int], set[str], set[Path]]] = {}
 
-# The same index, written to the temp folder so a new session does not start by
-# reading the whole project again. ``_index_folder`` records which project the
-# cache in memory describes, and ``_index_dirty`` whether it grew since the last
-# save.
-_INDEX_VERSION = 1
+# The same index in the temp folder, so a new session does not scan again.
+_INDEX_VERSION = 2
 _index_folder: Path | None = None
 _index_dirty = False
 
@@ -321,8 +291,7 @@ def _bat_open_cached():
 def _index_path(directory: Path) -> Path:
     """File holding one project's index between sessions.
 
-    Named after a hash of the folder, so two projects never share an index and
-    the temp folder stays readable.
+    Named after a hash of the folder: two projects never share an index.
     """
     digest = hashlib.sha256(str(directory).casefold().encode("utf-8")).hexdigest()
     return Path(tempfile.gettempdir()) / "move_yo_node" / f"index-{digest[:16]}.json"
@@ -331,11 +300,8 @@ def _index_path(directory: Path) -> Path:
 def _load_index(directory: Path) -> None:
     """Seed the cache from the index a previous session left behind.
 
-    An entry is taken over only when the file's ``(mtime, size)`` still match
-    what was recorded, so a file edited outside this session is read again.
-    Anything unexpected — another version, a truncated write, a project that
-    moved — drops the whole index: rebuilding it costs one scan, while trusting
-    a broken one would cost correctness.
+    An entry is taken over when its ``(mtime, size)`` still match; anything
+    else (another version, a truncated write, a moved project) is dropped.
     """
     try:
         saved = json.loads(_index_path(directory).read_text(encoding="utf-8"))
@@ -352,12 +318,13 @@ def _load_index(directory: Path) -> None:
     for name, entry in files.items():
         try:
             mtime, size, stored, linked = entry
-            stat = (directory / name).stat()
+            path = Path(name)
+            stat = path.stat()
         except (OSError, TypeError, ValueError):
             continue
         if (stat.st_mtime_ns, stat.st_size) != (mtime, size):
             continue
-        _index_cache[directory / name] = (
+        _index_cache[path] = (
             (mtime, size),
             set(stored),
             {Path(path) for path in linked},
@@ -367,13 +334,10 @@ def _load_index(directory: Path) -> None:
 def _save_index(directory: Path) -> None:
     """Write the cache back, dropping every entry that no longer describes disk.
 
-    Saving is not part of any operation's result: a cache that cannot be
-    written just means the next session reads the project again.
+    Not part of any result: a lost index only costs the next session a rescan.
     """
     files = {}
     for path in list(_index_cache):
-        if path.parent != directory:
-            continue
         try:
             stat = path.stat()
         except OSError:
@@ -383,7 +347,7 @@ def _save_index(directory: Path) -> None:
         if (stat.st_mtime_ns, stat.st_size) != key:
             del _index_cache[path]
             continue
-        files[path.name] = [
+        files[str(path)] = [
             key[0],
             key[1],
             sorted(stored),
@@ -396,8 +360,7 @@ def _save_index(directory: Path) -> None:
     target = _index_path(directory)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        # Written beside the target and moved into place: another Blender
-        # reading the index must never see half of it.
+        # Written beside the target and moved in: no one reads half an index.
         handover = target.with_suffix(f".{os.getpid()}.tmp")
         handover.write_text(payload, encoding="utf-8")
         handover.replace(target)
@@ -408,14 +371,7 @@ def _save_index(directory: Path) -> None:
 def _file_index(path):
     """The groups a .blend stores and the libraries it links.
 
-    Read from the bytes on disk, with ``fast_scan`` first: it streams the file
-    and decodes only the blocks the index needs, where BAT has to decompress the
-    whole thing into a temporary copy. BAT stays the fallback for any file the
-    fast path does not understand, so both agree by construction.
-
-    Cached on ``(mtime, size)``: a file that has not changed since the last
-    scan is not read again, which is what makes the second and later
-    operations in a session stop paying for the whole folder.
+    ``fast_scan`` streams what BAT decompresses, so the two always agree.
     """
     global _index_dirty
 
@@ -446,14 +402,8 @@ def _file_index(path):
 def group_references(context=None) -> dict[str, set[Path]]:
     """Map every node group name to the files that reference it.
 
-    One pass over the project directory: each file is parsed once to read both
-    the groups it stores and the libraries it links. A file that links a library
-    which stores the group counts as a reference, because that is how a linked
-    node group appears on disk. Used by moves and renames to avoid re-reading
-    the same .blend for every operation.
-
-    Files that cannot be read are reported under the ``UNREADABLE`` key so the
-    caller can keep them in the run instead of silently dropping their links.
+    A file linking a library that stores the group counts as a reference, so a
+    linked group appears on disk. Unreadable files land under ``UNREADABLE``.
     """
     global _index_dirty, _index_folder
 
@@ -464,7 +414,7 @@ def group_references(context=None) -> dict[str, set[Path]]:
         _load_index(directory)
         _index_folder = directory
 
-    files = all_blend_files(context)
+    files = _scanned_files(context)
 
     def read(path):
         try:
@@ -472,9 +422,7 @@ def group_references(context=None) -> dict[str, set[Path]]:
         except Exception as exc:
             return path, None, exc
 
-    # Reading a file is mostly decompression, which lets go of the interpreter:
-    # split the folder across threads so those reads overlap instead of queueing
-    # one behind the other.
+    # Decompression releases the interpreter, so the reads can overlap.
     workers = max(1, min(MAX_WORKERS, os.cpu_count() or 1, len(files)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         results = list(pool.map(read, files))
@@ -518,16 +466,7 @@ def referencing_files(ng_name: str, context=None) -> set[Path]:
 def remap_in_followers(parent_file, ng_name, previous_file=None, files=None):
     """Relink every other file that references the group to its new location.
 
-    A moved group is followed by all of its users, wherever they live: every
-    file that referenced the group must end up pointing at the new home, or the
-    group nodes it feeds come back without a tree.
-
-    `files` is the list gathered before the move, when the old location still
-    existed. Passing it avoids re-reading the directory after the group has
-    already changed hands, which would miss the files that used to point there.
-
-    `previous_file` is where the group used to be stored. That file is skipped:
-    the move itself already replaced its local copy with a link.
+    `files` is gathered before the move: re-reading would miss its users.
     """
     current = Path(bpy.data.filepath).resolve() if bpy.data.filepath else None
     target = Path(str(parent_file)).resolve() if parent_file else None
@@ -551,24 +490,9 @@ def remap_in_followers(parent_file, ng_name, previous_file=None, files=None):
 def move_ng_to_lib(ng_name: str) -> bool:
     """Move a node group into the node library file.
 
-    A move takes the group *out* of the file that stored it: that file ends up
-    linking the group from the library, and every other file that referenced
-    the group is repointed too. Storing a group where it already lives is
-    refused rather than performed twice, because a second copy in the library
-    is a duplicate nobody asked for.
-
-    Both cases run the same two steps, in this order: the library appends the
-    group, then the group's old home replaces its local copy with a link. The
-    group is stored twice between the two saves, so a failure in the second
-    step leaves both copies on disk instead of losing the only one.
-
-    A move is refused when it cannot keep the group's dependencies where they
-    are. The library is the last file of the chain, so it links no group: a
-    group node inside the moved group whose child is not stored in a file would
-    be copied into the library along with it, and the child would then live in
-    two places — its own file and inside the library — with the group node
-    pointing at the copy. Such a child is named and the move refused before
-    anything is written.
+    The library appends before the old home replaces its copy with a link, so a
+    failure leaves both copies rather than none. A group already there, or a
+    dependency living in no file, is refused before anything is written.
     """
     target = preferences.lib_file_path().resolve()
 
@@ -576,8 +500,7 @@ def move_ng_to_lib(ng_name: str) -> bool:
     if moved_ng is None:
         return False
 
-    # Where the group is stored right now: the library it is linked from, or
-    # the file open in this session when it is local here.
+    # Where the group is stored: the library it links from, else this file.
     stored_in = resolve_library_path(moved_ng)
     current = Path(bpy.data.filepath).resolve() if bpy.data.filepath else None
     home = Path(stored_in).resolve() if stored_in else current
@@ -588,9 +511,7 @@ def move_ng_to_lib(ng_name: str) -> bool:
         print(f"{RED}[Move] {ng_name} is already stored in {target.name}{RESET}")
         return False
 
-    # The moved group keeps using the tree each dependency lives in; a
-    # dependency that is not stored in a file at all has no such tree to keep,
-    # so the move is refused before anything is written.
+    # A dependency stored in no file has no tree to keep: refuse, write nothing.
     for node in moved_ng.nodes:
         if node.type != "GROUP":
             continue
@@ -607,18 +528,14 @@ def move_ng_to_lib(ng_name: str) -> bool:
             )
             return False
 
-    # Everything that referenced the group, gathered while the old location
-    # still exists. The home, the current file and the target are handled on
-    # their own below.
+    # Gathered while the old location exists; home, current and target aside.
     followers = [
         f
         for f in referencing_files(ng_name)
         if f.resolve() not in (home, current, target)
     ]
 
-    # The rewrites below touch a file this session has open, and they overwrite
-    # it from another process: flush it first, or the unsaved work here is gone
-    # with no way back.
+    # Flush first: another process overwrites this open file without asking.
     if current in (home, target):
         bpy.ops.wm.save_mainfile()
 
@@ -628,8 +545,7 @@ def move_ng_to_lib(ng_name: str) -> bool:
         return False
 
     if current in (home, target):
-        # The session's copy of the group is the one just rewritten on disk:
-        # reload rather than patch a stale datablock.
+        # Reload: patching the stale datablock would undo the rewrite.
         bpy.ops.wm.open_mainfile(filepath=str(current))
     elif current is not None:
         linked_ng = link_node_group(str(target), ng_name)
@@ -649,8 +565,7 @@ def move_ng_to_lib(ng_name: str) -> bool:
 def _rename_group_script(filepath, old_name: str, new_name: str) -> str:
     """Script that renames the group in the file that stores it.
 
-    The home has to carry the new name before any other file looks it up there,
-    so this runs first and on its own.
+    The home has to carry the new name before any other file looks it up there.
     """
     return (
         "import bpy, traceback\n"
@@ -678,13 +593,7 @@ def _rename_group_script(filepath, old_name: str, new_name: str) -> str:
 def remap_name_in_files(ng_name: str, new_name: str, parent_file: str, files=None):
     """Rename a node group in every file that references it, apart from `parent_file`.
 
-    Like a move, a rename must be followed by every user: any file in the
-    project may link the group.
-
-    `files` is the list gathered before the rename, when the old name still
-    existed. Passing it avoids re-reading the directory after the home has
-    already changed the group's name, which would miss every file that used to
-    point at the old one.
+    `files` is gathered while the old name existed: re-reading would miss it.
     """
     current = Path(bpy.data.filepath).resolve() if bpy.data.filepath else None
     parent = Path(str(parent_file)).resolve() if parent_file else None
@@ -703,10 +612,7 @@ def remap_name_in_files(ng_name: str, new_name: str, parent_file: str, files=Non
 def rename_node_group(ng_name: str, new_name: str, parent_file: str) -> bool:
     """Rename a node group and update every file that references it.
 
-    The file that stores the group carries the new name before the other files
-    relink, otherwise they look for a name that is not there yet. The reference
-    list is gathered first, while the old name still exists on disk: afterwards
-    nothing records which files used to point at it.
+    The home carries the new name before the others relink, or they miss it.
     """
     renamed_ng = bpy.data.node_groups.get(ng_name)
     if renamed_ng is None or not new_name or new_name == ng_name:
@@ -717,8 +623,7 @@ def rename_node_group(ng_name: str, new_name: str, parent_file: str) -> bool:
     home = Path(stored_in).resolve() if stored_in else current
     target = Path(str(parent_file)).resolve() if parent_file else home
     if home is None or home != target:
-        # The caller must name the file that stores the group: renaming from a
-        # file that merely links it would edit the wrong file.
+        # Renaming from a file that merely links the group edits the wrong file.
         print(f"{RED}[Rename] {ng_name} is not stored in {parent_file}{RESET}")
         return False
 
@@ -738,8 +643,7 @@ def rename_node_group(ng_name: str, new_name: str, parent_file: str) -> bool:
         ):
             return False
         if current is not None:
-            # This session linked the old name; the file on disk now carries
-            # the new one, so move the users over here and save.
+            # Linked under the old name: move the users over here and save.
             linked_ng = link_node_group(str(home), new_name)
             if linked_ng is None:
                 return False
@@ -754,10 +658,8 @@ def rename_node_group(ng_name: str, new_name: str, parent_file: str) -> bool:
 def _set_cursor(mode: str) -> None:
     """Set the mouse cursor on the window that is current right now.
 
-    A move may reload the file this session has open, which drops the window
-    the operator was invoked from: look it up fresh instead of holding on to
-    it, and do nothing when there is no window to change (background mode, or
-    a window closed mid-run).
+    A move may reload the file this session has open, dropping the window the
+    operator came from, so it is looked up fresh; no window, no change.
     """
     window = bpy.context.window
     if window is not None:
@@ -800,31 +702,20 @@ class MYN_OT_move_node_group(bpy.types.Operator):
         return self.execute(context)
 
 
-# The sync operator gathers the local groups into categories, one frame each,
-# laid side by side in the order below. Hand-edited on purpose: this is the
-# naming convention of the project, not a setting.
-#
-# The name is read first: a group whose name starts with one of these prefixes
-# belongs to that category, the longest prefix winning so one may be listed
-# before or after the one it extends.
+# One frame per category: a hand-edited convention, the longest prefix wins.
 FRAMED_PREFIXES = ("PROTO", "OLD")
 
-# Then the flags the tree carries, read in this order: a group marked as both
-# stays with the first. A marked group keeps the category its name gives it, so
-# flagging one never scatters the naming convention the project follows.
+# Then the tree's flags, in order: a marked group keeps its name's category.
 FLAGGED_CATEGORIES = (("is_modifier", "MODIFIER"), ("is_tool", "TOOL"))
 
-# Every labelled category, in layout order. The frames the operator writes are
-# labelled with these names, which is how it finds them again.
+# Every labelled category, in layout order. Frames carry these as labels.
 CATEGORIES = FRAMED_PREFIXES + tuple(label for _, label in FLAGGED_CATEGORIES)
 
 
 def _category(ng) -> str | None:
     """The category a local group belongs to, or None for the unlabelled one.
 
-    The name decides before the flags do. ``getattr`` covers a tree that carries
-    no such flag: only a Geometry tree has them, and the callers filter on that,
-    but a group handed the wrong tree must not raise here.
+    The name decides first; ``getattr`` covers a tree without the flags.
     """
     matched = [p for p in FRAMED_PREFIXES if ng.name.startswith(p)]
     if matched:
@@ -865,9 +756,7 @@ class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
             self.report({"INFO"}, "No other local Geometry Node groups found")
             return {"FINISHED"}
 
-        # One loose grid, nothing framed: this operator builds the whole index
-        # from nothing, so the categories the sync operator maintains have
-        # nothing to sort into yet.
+        # One loose grid: there is no index for the categories to sort into yet.
         grid_width = 30
         column = 160
         row_height = 500
@@ -884,10 +773,8 @@ class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
 def _is_child(node, frame) -> bool:
     """True when `node` sits inside `frame`.
 
-    Compared by pointer, never with ``is``: Blender hands out a fresh Python
-    wrapper for a datablock on each access, so two wrappers naming the same
-    frame are not the same object. A block whose frame does not exist yet has
-    no children to find.
+    Compared by pointer, not with ``is``: Blender hands out a fresh wrapper per
+    access, so two of them naming one frame are not the same object.
     """
     if frame is None:
         return False
@@ -938,10 +825,7 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
             self.report({"INFO"}, "No other local Geometry Node groups found")
             return {"FINISHED"}
 
-        # One block per category, in the order of CATEGORIES, then the
-        # unlabelled one: a name decides before a flag does. Sorted here and not
-        # in the tree, so the layout and the frame sizes come from the same
-        # order.
+        # Sorted here, not in the tree, so layout and sizes share one order.
         blocks: dict[str | None, list] = {label: [] for label in CATEGORIES}
         blocks[None] = []
         for ng in local_groups:
@@ -949,10 +833,7 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
         for members in blocks.values():
             members.sort(key=lambda ng: ng.name.casefold())
 
-        # The category frames already in the tree. A frame is identified by its
-        # label, which is how a category is named; the unlabelled block has no
-        # label at all. Only the first frame of a label is used, so a hand-made
-        # duplicate is left alone instead of being filled twice.
+        # Frames are found by label, the first of a label only: duplicates stay.
         frames: dict[str | None, bpy.types.Node] = {}
         for node in node_tree.nodes:
             if node.type != "FRAME":
@@ -963,24 +844,20 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
                 frames.setdefault(None, node)
         block_frames = {frame.as_pointer() for frame in frames.values()}
 
-        # Every group node the tree already has, keyed by the group it points
-        # at: a group is never added twice.
+        # Keyed by the group it points at: a group is never added twice.
         existing: dict[int, list] = {}
         for node in node_tree.nodes:
             if node.type == "GROUP" and node.node_tree is not None:
                 existing.setdefault(node.node_tree.as_pointer(), []).append(node)
 
-        # The blocks sit side by side, left to right, in the order above. A
-        # frame sizes itself around its children, which is why its width and
-        # height are written below: the block after it starts past them.
+        # Frames size to their children, so the next block starts past them.
         grid_width = 30
         column = 160
         row_height = 500
         padding = 40
         gap = 80
 
-        # A block that has to be created goes past the widest frame already
-        # there, never on top of one.
+        # A new block goes past the widest frame there, never on top of one.
         left = cursor.x
         for frame in frames.values():
             left = max(left, frame.location.x + frame.width + gap)
@@ -989,9 +866,7 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
         moved = 0
         untouched = 0
 
-        # The categories whose frame is already there come first: this run
-        # resizes them, and a block created afterwards has to clear the width
-        # they end up with, not the one they had when the run started.
+        # Existing frames first: this run resizes them, so later ones clear it.
         order = [c for c in blocks if frames.get(c) is not None]
         order += [c for c in blocks if frames.get(c) is None]
 
@@ -1009,8 +884,7 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
                     missing.append(ng)
                     continue
 
-                # Which of this group's nodes this block owns: the ones already
-                # here, and the ones with no home of their own to respect.
+                # Ours: those already here, and those with no home to respect.
                 targets = [
                     node
                     for node in nodes
@@ -1021,15 +895,12 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
                 untouched += len(nodes) - len(targets)
                 placed.extend(targets)
 
-            # Every member already lives in a frame of the user's own: this
-            # block has nothing to hold, so it is not created either.
+            # Every member sits in a frame of the user's: create nothing.
             if not placed and not missing:
                 continue
 
             if frame is None:
-                # Past every frame on screen, the ones resized earlier in this
-                # run and the user's own included, so a new block never lands on
-                # one.
+                # Past every frame on screen, resized included: never on top.
                 left = max(
                     [left]
                     + [
@@ -1057,16 +928,13 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
                     node.parent = frame
                     moved += 1
 
-            # Alphabetical inside the frame, duplicates of one group kept in the
-            # order they were found.
+            # Alphabetical; duplicates keep the order they were found in.
             placed.sort(key=lambda node: node.node_tree.name.casefold())
             for i, node in enumerate(placed):
                 row, col = divmod(i, grid_width)
                 node.location = (col * column, -row * row_height)
 
-            # Written after the children, or the frame fits them again: a
-            # child's location is relative to its frame, so the offsets above
-            # hold. The frame still covers whatever else the user left in it.
+            # Written after the children: a frame refits itself around them.
             width = min(len(placed), grid_width) * column + padding
             height = (-(-len(placed) // grid_width)) * row_height
             owned = {node.as_pointer() for node in placed}
@@ -1102,8 +970,7 @@ class MYN_OT_rename_node_group(bpy.types.Operator):
     def execute(self, context):
         _set_cursor("WAIT")
         try:
-            # The rename has to happen in the file that stores the group, which
-            # is not necessarily the open one.
+            # The rename happens in the file that stores the group, not here.
             home = resolve_library_path(self.ng) or bpy.data.filepath
             ok = rename_node_group(self.ng.name, self.new_name, home)
         finally:
@@ -1151,9 +1018,7 @@ def _iter_interface_sockets(items):
 def socket_names(ng: bpy.types.NodeTree, socket_side: str) -> list[str]:
     """Names of a group's interface sockets on one side, in interface order.
 
-    These are the names a group node exposes in its inputs or outputs, so they
-    are what ``find_users`` looks up on the node that uses the group. Sockets
-    inside a panel count: the panel only groups them in the UI.
+    ``find_users`` looks the sockets up on the node by these names.
     """
     side = _socket_side(socket_side)
     interface = getattr(ng, "interface", None)
@@ -1170,8 +1035,7 @@ def socket_names(ng: bpy.types.NodeTree, socket_side: str) -> list[str]:
 def find_users(target_group_name: str, target_socket, socket_side: str) -> dict:
     """Collect every group that uses `target_group_name` on the given socket.
 
-    Pure analysis: returns a dict keyed by parent group name. Opening windows is
-    left to the caller so this stays usable in background mode.
+    Pure analysis: opening windows is the caller's job, so it works headless.
     """
     side = _socket_side(socket_side)
 
@@ -1286,8 +1150,7 @@ def open_pinned_windows(users: dict):
     for new_win, name, ng in created:
         space = new_win.screen.areas[0].spaces.active
         if space and space.type == "NODE_EDITOR":
-            # The editor must match the tree it shows: the parents of a group
-            # are usually geometry trees, but a shader group has shader parents.
+            # The editor must match the tree: a shader parent is not geometry.
             space.tree_type = ng.bl_idname
             space.pin = True
             space.node_tree = ng
@@ -1305,8 +1168,7 @@ def _active_group_node(context):
     return node
 
 
-# Value a dropdown holds when it has nothing to offer. An empty item list cannot
-# be drawn, and a node group or socket is never named this through the UI.
+# Dropdown value with nothing to offer: an item list cannot be drawn empty.
 NOT_LISTED = "-"
 
 
@@ -1389,8 +1251,7 @@ class MYN_OT_find_nodegroup_socket_users(bpy.types.Operator):
         return {"FINISHED"}
 
     def invoke(self, context, event):
-        # Start on the group the user is looking at: this is run from the node
-        # editor, where the active group node is the likely target.
+        # Start on the active group node: this runs from the node editor.
         names = [item[0] for item in _node_group_items(self, context)]
         node = _active_group_node(context)
         active = node.node_tree.name if node is not None else None

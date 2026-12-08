@@ -1,10 +1,5 @@
 """Tests for the streaming scanner and the reference index.
-
-The scanner is an optimisation, so it must agree with BAT on every file it
-accepts and refuse — never guess — on anything it does not understand. The index
-in front of it is what makes the second operation in a session cheap; a stale
-entry is the one way it could make a move miss a follower, so its invalidation
-rules are tested here too.
+It must agree with BAT or refuse; a stale entry could hide a user.
 """
 
 from pathlib import Path
@@ -146,8 +141,7 @@ class TestFileIndex(IndexTestCase):
 
 class TestReferenceIndex(IndexTestCase):
     def test_every_file_that_references_a_group_is_reported(self):
-        # The library stores TopGroup and MidGroup uses it; the project file
-        # links that library, so both files reference the name.
+        # The library stores TopGroup, MidGroup uses it, the project links it.
         refs = move_yo_node.group_references()
         self.assertEqual(
             {path.name for path in refs["TopGroup"]},
@@ -174,3 +168,32 @@ class TestReferenceIndex(IndexTestCase):
             broken.name,
             {path.name for path in move_yo_node.referencing_files("TopGroup")},
         )
+
+
+class TestLibraryOutsideTheProject(IndexTestCase):
+    """The library is scanned wherever it lives, not only in the project folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.library_folder = self.tmpdir / "Library"
+        self.library = self.store_library_outside(self.library_folder)
+
+    def test_the_library_is_scanned_outside_the_project_folder(self):
+        folder = {path.resolve() for path in move_yo_node.all_blend_files()}
+        scanned = {path.resolve() for path in move_yo_node._scanned_files()}
+
+        self.assertNotIn(self.library.resolve(), folder)
+        self.assertIn(self.library.resolve(), scanned)
+
+    def test_the_library_is_still_read(self):
+        refs = move_yo_node.group_references()
+
+        self.assertEqual(
+            {path.name for path in refs["TopGroup"]},
+            {self.library.name, self.main.name},
+            "the users of the group the library stores were not found",
+        )
+
+    def test_the_library_is_written_to_the_index(self):
+        move_yo_node.group_references()
+        self.assertIn(self.library.resolve(), self.cached_paths())

@@ -1,14 +1,8 @@
-"""Run the move_yo_node test suite inside Blender.
-
-Usage:
-    MYN_BLENDER=<blender executable> python run_tests.py             # run everything
+"""Run the move_yo_node test suite inside Blender; MYN_BLENDER is required.
+    MYN_BLENDER=<blender executable> python run_tests.py          # run everything
     MYN_BLENDER=<blender executable> python run_tests.py test_preferences # run one module
-    MYN_BLENDER=<blender executable> python run_tests.py -v          # verbose
-
-MYN_BLENDER is required: this script never searches the filesystem for Blender.
-
-The suite runs in a throwaway Blender process started with --factory-startup,
-so the user's Blender preferences are never read or written.
+    MYN_BLENDER=<blender executable> python run_tests.py -v       # verbose
+A throwaway --factory-startup process: preferences are never read or written.
 """
 
 import os
@@ -21,8 +15,7 @@ SRC_DIR = REPO_ROOT / "src"
 TESTS_DIR = REPO_ROOT / "tests"
 BLENDER = os.environ.get("MYN_BLENDER", "")
 
-# Script executed inside Blender. The paths are derived from this file's
-# location, so no absolute path is ever written down.
+# Script run inside Blender. Paths are derived from this file, never absolute.
 INNER = r"""
 import bpy, sys, unittest
 # Never write the user's preferences, whatever the add-on does.

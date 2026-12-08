@@ -1,8 +1,5 @@
 """Tests for moving a node group into the node library file.
-
-Every assertion about what was stored is made against the bytes on disk
-(``disk_groups``), not against the session, because the move happens in
-background Blender processes.
+Assertions read the bytes on disk, not the session: the move runs elsewhere.
 """
 
 import unittest
@@ -45,10 +42,7 @@ class TestMoveToLib(MynTestCase):
 
     def test_move_refuses_a_group_using_a_local_group(self):
         """A child with no home of its own would be copied into the library.
-
-        Appending a group copies every dependency that is still local in its
-        source, so the parent is refused before anything is written: the child
-        would otherwise live both here and inside the library.
+        Appending would carry that local child in too, so the parent is refused.
         """
         self.open_file(self.main)
         helper = bpy.data.node_groups.new("Helper", "GeometryNodeTree")
@@ -63,12 +57,7 @@ class TestMoveToLib(MynTestCase):
         self.assertIn("LocalParent", self.disk_groups(self.main))
 
     def test_store_stage_refuses_a_local_dependency(self):
-        """The generated script refuses the same case, whatever the checks above.
-
-        Run on its own here: the Python guard has already been passed over by
-        calling the script directly, which is what a move driven from another
-        entry point would do.
-        """
+        """The generated script refuses the same case, whatever the checks above."""
         self.open_file(self.main)
         helper = bpy.data.node_groups.new("Helper", "GeometryNodeTree")
         parent = bpy.data.node_groups.new("LocalParent", "GeometryNodeTree")
@@ -119,12 +108,7 @@ class TestMoveToLib(MynTestCase):
         )
 
     def test_move_reloads_the_session_from_the_source(self):
-        """The rewrite happens in another process, so the session reloads it.
-
-        Nothing in the open file used the group, so the link that replaces the
-        local copy has no user and the reloaded session keeps no copy of it: the
-        disk is what answers for the move.
-        """
+        """The rewrite happens in another process, so the session reloads it."""
         self.open_file(self.main)
         self.assertTrue(move_ng_to_lib("LocalGroup"))
 
@@ -137,6 +121,36 @@ class TestMoveToLib(MynTestCase):
                 for ng in bpy.data.node_groups
             ),
             "the session still holds the local copy",
+        )
+
+
+class TestMoveToLibraryElsewhere(MynTestCase):
+    """The library is a file of its own, not necessarily a neighbour."""
+
+    def setUp(self):
+        super().setUp()
+        self.store_library_outside(self.tmpdir / "Library")
+
+    def test_move_stores_the_group_in_the_library_elsewhere(self):
+        self.open_file(self.main)
+        self.assertTrue(move_ng_to_lib("LocalGroup"))
+
+        self.assertIn("LocalGroup", self.disk_groups(self.lib))
+        self.assertNotIn("LocalGroup", self.disk_groups(self.main))
+        self.assertIn(str(self.lib.resolve()), self.disk_libraries(self.main))
+
+    def test_move_repoints_users_at_the_library_elsewhere(self):
+        """The user file follows the group to the folder the library moved to."""
+        user = build_fixtures.build_user(self.main, ["LocalGroup"])
+        self.open_file(self.main)
+
+        self.assertTrue(move_ng_to_lib("LocalGroup"))
+
+        self.assertIn(str(self.lib.resolve()), self.disk_libraries(user))
+        self.assertNotIn(
+            str(self.main.resolve()),
+            self.disk_libraries(user),
+            "the user file still links the file the group left",
         )
 
 

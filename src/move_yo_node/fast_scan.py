@@ -1,19 +1,5 @@
-"""Read a .blend's node groups and libraries without BAT's temporary copy.
-
-BAT decompresses a compressed .blend into a temporary file and reads from the
-copy, so indexing a project writes back everything it reads: on a folder of a
-few hundred megabytes that is most of the time a move spends before it has
-touched a single group. The reference index needs three things from a file —
-the names of its ``NT`` blocks, whether each of them carries a library pointer,
-and the paths of its ``LI`` blocks — and all three sit in the first kilobytes of
-those blocks. So this module streams the file once, keeps only those payloads,
-and decodes the names through the DNA layout it borrows from BAT the first time
-it meets a given DNA.
-
-Anything unrecognised — an unknown magic, a truncated file, a DNA whose layout
-cannot be found, a missing decompressor — makes ``read_summary`` return None,
-which tells the caller to read that file with BAT. A file this module cannot
-read is never reported as empty.
+"""Read a .blend's node groups and libraries without BAT's temporary copy, in
+one pass; unrecognised input returns None, never an empty result.
 """
 
 import gzip
@@ -23,21 +9,18 @@ from pathlib import Path
 
 from . import bat_utils
 
-# Blender 4.2 and later compress with zstd, older files use gzip, and an
-# uncompressed file starts with the file header itself.
+# Blender 4.2 and later write zstd, older files gzip, the rest plain .blend.
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 _GZIP_MAGIC = b"\x1f\x8b"
 _FILE_MAGIC = b"BLENDER"
 
-# Reading and discarding in large pieces keeps the loop count low without
-# holding more than one piece of the file at a time.
+# Large pieces keep the loop count low without holding the whole file.
 _CHUNK = 1 << 20
 
 # One layout per distinct DNA, shared by every file of that Blender build.
 _layouts: dict[tuple, "_Layout"] = {}
 
-# Files already reported as unreadable, so a project with a broken .blend does
-# not print the same warning on every scan.
+# Files reported unreadable, so a broken .blend warns once per session.
 _reported: set[Path] = set()
 
 
@@ -46,13 +29,7 @@ class _Unreadable(Exception):
 
 
 class _Layout:
-    """The DNA structs of one Blender build, and the offsets read from them.
-
-    Two files carry the same DNA when their DNA1 payload is byte-identical, so
-    the layout is looked up by a hash of those bytes: the same structs and the
-    same offsets are then valid for every file of that build, and BAT only has
-    to parse the DNA once per build.
-    """
+    """One Blender build's DNA structs, with the offsets read from them."""
 
     def __init__(self, structs, pointer_size: int, endian: bytes):
         self.structs = structs
@@ -106,12 +83,8 @@ class _Layout:
 
 
 def read_summary(path) -> tuple[set[str], set[Path]] | None:
-    """What one .blend stores and which libraries it links.
-
-    Returns ``(stored group names, library paths)`` — the answer
-    ``_file_index`` gets out of BAT — without writing a temporary copy of the
-    file. None means this module does not understand the file and the caller
-    must read it with BAT.
+    """What one .blend stores and which libraries it links, or None when this
+    module cannot read the file and the caller must read it with BAT.
     """
     path = Path(path)
     try:
@@ -201,8 +174,7 @@ def _stream(raw):
     if start.startswith(_ZSTD_MAGIC):
         import zstandard
 
-        # A .blend is written as a sequence of frames, so a reader that stops at
-        # the first one would see a fraction of the file.
+        # A .blend holds several frames; stop at the first and lose the rest.
         return zstandard.ZstdDecompressor().stream_reader(raw, read_across_frames=True)
     if start.startswith(_GZIP_MAGIC):
         return gzip.GzipFile(fileobj=raw)
@@ -229,11 +201,8 @@ def _file_header(stream) -> tuple[int, bytes, bool]:
 
 
 def _block_header(pointer_size: int, endian: bytes, format_one: bool):
-    """Struct of one block header, and where code/sdna/size/count sit in it.
-
-    The two file formats differ in field order, not only in the width of the
-    pointer, and a walk that reads a length from the wrong slot drifts into
-    garbage a few blocks later.
+    """Struct of one block header and where code/sdna/size/count sit in it: the
+    formats differ in field order, so a wrong slot drifts into garbage later.
     """
     if format_one:
         return struct.Struct(endian + b"4siQqq"), (0, 1, 3, 4)
@@ -255,10 +224,8 @@ def _read_exact(stream, size: int) -> bytes:
 
 
 def _skip_exact(stream, size: int) -> None:
-    """Discard `size` bytes.
-
-    Read rather than seeked past: a compressed file is a stream, and seeking
-    forward would decompress from the start of it.
+    """Discard `size` bytes, read rather than seeked past: seeking a compressed
+    stream forward would decompress it from the start.
     """
     while size:
         piece = stream.read(min(size, _CHUNK))

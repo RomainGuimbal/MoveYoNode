@@ -1,13 +1,6 @@
 """Tests for pushing a node group this file stores into the library file.
-
-A push runs in a background Blender process, so what was stored is read back
-from the bytes on disk; the assertions that need a live tree reopen the file the
-group now lives in.
-
-Two cases carry the weight here, and both are about what a group's neighbours in
-the library keep pointing at: the library storing a group the pushed group uses,
-which arrives without its child, and the library already storing a group under
-the pushed name, whose own users have to follow the copy.
+A push runs in a background Blender process, so what was stored is read from
+disk. Both heavy cases are about the group's neighbours in the library.
 """
 
 import contextlib
@@ -162,11 +155,7 @@ class TestPushToLib(MynTestCase):
         self.assertIn("LocalParent", self.disk_groups(self.main))
 
     def test_the_script_refuses_a_local_child_too(self):
-        """Run on its own: a push driven from elsewhere must refuse the same.
-
-        The checks in Python have been passed over by calling the script
-        directly, which is what a caller that does its own filtering would do.
-        """
+        """Run on its own: a push driven from elsewhere must refuse the same."""
         self.open_file(self.main)
         helper = _group("Helper")
         parent = _group("LocalParent")
@@ -192,12 +181,7 @@ class TestPushToLib(MynTestCase):
 
 
 class TestPushUnderATakenName(MynTestCase):
-    """The library already stores a group under the pushed name, and uses it.
-
-    ``Parent`` in the library uses ``Shared``; the file being pushed stores its
-    own ``Shared``. Replacing it means the library's own users have to end up on
-    the copy, which is what ``overwrite`` is for.
-    """
+    """The library already stores a group under the pushed name, and uses it."""
 
     build_project = False
 
@@ -216,8 +200,7 @@ class TestPushUnderATakenName(MynTestCase):
         bpy.ops.wm.save_as_mainfile(filepath=str(self.lib))
 
         bpy.ops.wm.read_factory_settings(use_empty=True)
-        # Driven, so the link the push leaves behind has a user: without one,
-        # neither the group nor the library link stays in the file.
+        # Driven, so the link the push leaves has a user and stays in the file.
         pushed = _group("Shared", marker="PushedOnly")
         build_fixtures._driven_object("Driven", pushed)
         bpy.ops.wm.save_as_mainfile(filepath=str(self.source))
@@ -275,11 +258,7 @@ class TestPushUnderATakenName(MynTestCase):
 
 class TestPushKeepsWhatTheChildCarried(MynTestCase):
     """The library stores the child: its values, noodles and link order survive.
-
-    Handing a group node its child rebuilds its sockets from the child's
-    interface, which resets every input on it, and the links that touched it go
-    with the sockets they were on. All of that has to come back for the pushed
-    group to be the group that was pushed.
+    Handing a node its tree rebuilds its sockets, losing values and links.
     """
 
     build_project = False
@@ -308,9 +287,8 @@ class TestPushKeepsWhatTheChildCarried(MynTestCase):
         node.inputs["Amount"].default_value = 7.25
         build_fixtures._wire_group(mid, node)
 
-        # Two group nodes feeding one Join Geometry: the links into a multi-input
-        # socket are lost with the sockets of the trees that were dropped, and
-        # their order is an id per link, not the order they are made in.
+        # Two group nodes feed one Join Geometry, whose links are lost with the
+        # sockets: their order is an id per link, not the order they were made.
         joined = _group("JoinedGroup")
         join = joined.nodes.new("GeometryNodeJoinGeometry")
         join.name = "Join"
@@ -419,8 +397,7 @@ class TestPushOperator(MynTestCase):
         )
 
     def test_it_carries_the_overwrite_option(self):
-        # A Python operator's own properties are RNA of the operator type, not
-        # attributes of the registered class.
+        # Operator properties are RNA of the type, not class attributes.
         props = bpy.ops.node.myn_push_node_group.get_rna_type().properties
         self.assertIn("overwrite", props)
         self.assertEqual(props["overwrite"].default, False)
@@ -493,14 +470,7 @@ def _modifier_tab(obj=None):
 
 
 class TestPushFromModifierTab(MynTestCase):
-    """The modifier tab is the other way in: the active modifier is the target.
-
-    Nothing of this add-on is drawn in that tab, so the operator is looked up
-    from the search menu or a keymap while the tab is on screen. Whichever
-    modifier is active there is the one it pushes, and a modifier that drives
-    no geometry tree is skipped with a warning on the console — no error, and
-    nothing written.
-    """
+    """The modifier tab is the other way in: the active modifier is the target."""
 
     def setUp(self):
         super().setUp()
@@ -518,12 +488,7 @@ class TestPushFromModifierTab(MynTestCase):
         return modifier
 
     def skip(self, context=None):
-        """Run the operator's invoke against the context, capturing its prints.
-
-        Returns what invoke returned, the stand-in it reported to, what it
-        printed, and the context — whose window manager records whether the
-        dialog was asked for.
-        """
+        """Run the operator's invoke against the context, capturing its prints."""
         context = context or _modifier_tab(self.obj)
         op = _StandIn()
         printed = io.StringIO()

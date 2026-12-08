@@ -1,20 +1,9 @@
 """Build the .blend project the MoveYoNode test suite runs against.
 
-The project is the shape the add-on is built for: one library file stores every
-node group, and the other files link the groups they use from it.
-
-    SP NodeLib.blend  BaseGroup, LeafGroup, MidGroup -> BaseGroup,
-                      TopGroup -> MidGroup               (all stored here)
-    SP Main.blend     LocalGroup -> links TopGroup from the library,
-                      plus an object driven by that linked group
-
-Those two are what ``build`` writes. ``build_transition`` writes the file the
-single-library transition starts from, and ``build_user`` writes a file that
-uses groups another file stores, which the callers that need a third file ask
-for.
-
-Run inside Blender:
-    blender --background --factory-startup --python tests/build_fixtures.py -- <outdir>
+One library file stores every node group, and the other files link what they
+use. ``build`` writes that pair, ``build_transition`` the files the single
+library transition starts from, and ``build_user`` a file using groups another
+file stores. Run inside Blender with --background --factory-startup --python.
 """
 
 import sys
@@ -40,10 +29,8 @@ def _add_group_node(parent: bpy.types.NodeTree, child: bpy.types.NodeTree, name:
 
 def _wire_group(parent: bpy.types.NodeTree, group_node):
     """Run the tree's geometry through the group node, in and out.
-
-    Without a noodle a group node that loses its child is only invisible, and a
-    transition that drops the wiring still looks right. Every group in the
-    transition fixture is wired for that reason.
+    A node that loses its child is otherwise only invisible, so a transition that
+    drops the wiring still looks right.
     """
     enter = parent.nodes.new("NodeGroupInput")
     leave = parent.nodes.new("NodeGroupOutput")
@@ -88,8 +75,7 @@ def build(outdir: Path, prefix: str = "SP") -> dict:
     _add_group_node(top, mid, "MidGroupNode")
     _save(lib)
 
-    # ── The file the sessions start from: stores one group, links the
-    # library's, and uses the linked one from outside the node editor ─────
+    # ── The start file: a local group, and the linked one driven ───────────
     bpy.ops.wm.read_factory_settings(use_empty=True)
     top_linked = _link(lib, ["TopGroup"])[0]
     local = _new_group("LocalGroup")
@@ -103,11 +89,8 @@ def build(outdir: Path, prefix: str = "SP") -> dict:
 
 def build_transition(outdir: Path, prefix: str = "SP") -> dict:
     """Build the pair of files the single-library transition starts from.
-
-    ``<prefix> Main.blend`` stores three geometry groups that use each other in
-    a chain, a shader group used by a material, one object driven by the top
-    geometry group and one plain object. ``<prefix> NodeLib.blend`` does not
-    exist yet: creating it is what the transition does.
+    ``<prefix> Main.blend`` stores chained geometry groups, a shader group, a
+    driven and a plain object; no library yet, since making one is the point.
     """
     outdir.mkdir(parents=True, exist_ok=True)
     main = outdir / f"{prefix} Main.blend"
@@ -115,10 +98,8 @@ def build_transition(outdir: Path, prefix: str = "SP") -> dict:
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
-    # A chain, so the groups have to reach the library in dependency order.
-    # Each group node also holds a value, because handing a node its tree
-    # rebuilds its sockets: a transition that drops and restores a child has to
-    # put the values back, and only a value tells that apart.
+    # A chain, so the groups must reach the library in dependency order. Each
+    # group node holds a value: handing a node its tree rebuilds its sockets.
     leaf = _new_group("LeafGroup")
     leaf.interface.new_socket(
         "Amount", in_out="INPUT", socket_type="NodeSocketFloat"
@@ -155,16 +136,8 @@ def build_transition(outdir: Path, prefix: str = "SP") -> dict:
 
 def build_user(source: Path, names: list[str], prefix: str = "SP") -> Path:
     """Build the file that uses groups `source` stores, through it.
-
-    ``<prefix> User.blend`` links `names` *from* `source` and uses them: an
-    object driven by the geometry group and, when one of the names is a shader
-    group, a material whose group node is that one. When `source` stops storing
-    them, this file is the one that has to be repointed — its links would
-    otherwise keep pointing at a file that no longer has them.
-
-    `source` is reopened before returning, because the operation that follows
-    converts the file the session has open. Leaving this one open would hide
-    the very case the callers are about.
+    When `source` stops storing them this file has to be repointed or its links
+    go stale. `source` is reopened: what follows converts the open file.
     """
     user = source.parent / f"{prefix} User.blend"
 
