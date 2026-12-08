@@ -708,14 +708,33 @@ FRAMED_PREFIXES = ("PROTO", "OLD")
 # Then the tree's flags, in order: a marked group keeps its name's category.
 FLAGGED_CATEGORIES = (("is_modifier", "MODIFIER"), ("is_tool", "TOOL"))
 
+# Last of all, the color tag the tree carries in the group selector: the eight
+# a Geometry tree accepts, written down because ``bl_rna`` lists every tree
+# type's tags at once (``DISTORT``, ``MATTE``... none of them a Geometry tree's).
+# The ninth value, ``NONE``, is no category: such a group stays unlabelled.
+COLOR_TAGS = (
+    "ATTRIBUTE",
+    "COLOR",
+    "CONVERTER",
+    "GEOMETRY",
+    "INPUT",
+    "OUTPUT",
+    "TEXTURE",
+    "VECTOR",
+)
+
 # Every labelled category, in layout order. Frames carry these as labels.
-CATEGORIES = FRAMED_PREFIXES + tuple(label for _, label in FLAGGED_CATEGORIES)
+CATEGORIES = (
+    FRAMED_PREFIXES + tuple(label for _, label in FLAGGED_CATEGORIES) + COLOR_TAGS
+)
 
 
 def _category(ng) -> str | None:
     """The category a local group belongs to, or None for the unlabelled one.
 
-    The name decides first; ``getattr`` covers a tree without the flags.
+    The name decides first, then the flags, then the color tag. ``getattr``
+    covers a tree without the flags, and one whose tag this add-on does not
+    know, which lands in the unlabelled block like an untagged one.
     """
     matched = [p for p in FRAMED_PREFIXES if ng.name.startswith(p)]
     if matched:
@@ -723,7 +742,8 @@ def _category(ng) -> str | None:
     for flag, label in FLAGGED_CATEGORIES:
         if getattr(ng, flag, False):
             return label
-    return None
+    tag = getattr(ng, "color_tag", "NONE")
+    return tag if tag in COLOR_TAGS else None
 
 
 class MYN_OT_AddLocalGeometryNodeGroups(bpy.types.Operator):
