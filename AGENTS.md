@@ -54,7 +54,7 @@ Preferences, startup file, addons, keymaps and themes are personal data.
 Never read, list or stat the config folder (`%APPDATA%\Blender Foundation\`,
 `~/.config/blender/`, `~/Library/Application Support/Blender/`, anything holding
 `userpref.blend` or `startup.blend`) — on any pretext, even to diagnose a bug
-the user reports. Never `save_userpref()`, never `save_homefile()`, never install/enable/remove an addon. Test artifacts go in a temp dir.
+the user reports. Never `save_userpref()`, never `save_homefile()`, never install/enable/remove an addon.
 
 ## Honesty and loops
 - Never say "I could not have caused this" without grepping your own log for
@@ -62,3 +62,9 @@ the user reports. Never `save_userpref()`, never `save_homefile()`, never instal
 - A command that fails or is denied gets at most one retry. Then report and ask.
   Re-running identical calls is a bug, not persistence.
 - Never pretend to know.
+
+## Testing
+- Do the bare minimum tests.
+- Do not hesitate to remove irrelevant tests
+- Prefer asking me to test than spending time on testing
+- **DO NOT RUN EVERY TEST AT EVERY SIMPLE TASK /!\ **

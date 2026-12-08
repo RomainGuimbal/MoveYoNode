@@ -6,6 +6,7 @@ links them. The library is a preference: it need not sit beside those files.
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -702,6 +703,14 @@ class MYN_OT_move_node_group(bpy.types.Operator):
         return self.execute(context)
 
 
+# Above every other rule: a name carrying none of the markers below is
+# off-convention and is gathered in one block of its own, first in layout,
+# whatever its flags or tag say. The ``SP - `` prefix is a marker too, but it
+# labels nothing: a name carrying it is simply inside the convention, left to
+# the flags and the tag to filter. Hand-edited like the rest.
+CONVENTION_PREFIX = "SP - "
+OFF_CONVENTION = "OTHER"
+
 # One frame per category: a hand-edited convention, the longest prefix wins.
 FRAMED_PREFIXES = ("PROTO", "OLD")
 
@@ -725,17 +734,23 @@ COLOR_TAGS = (
 
 # Every labelled category, in layout order. Frames carry these as labels.
 CATEGORIES = (
-    FRAMED_PREFIXES + tuple(label for _, label in FLAGGED_CATEGORIES) + COLOR_TAGS
+    (OFF_CONVENTION,)
+    + FRAMED_PREFIXES
+    + tuple(label for _, label in FLAGGED_CATEGORIES)
+    + COLOR_TAGS
 )
 
 
 def _category(ng) -> str | None:
     """The category a local group belongs to, or None for the unlabelled one.
 
-    The name decides first, then the flags, then the color tag. ``getattr``
-    covers a tree without the flags, and one whose tag this add-on does not
-    know, which lands in the unlabelled block like an untagged one.
+    A name carrying none of the markers is off-convention before anything else
+    is read; the prefixes come next, then the flags, then the color tag.
+    ``getattr`` covers a tree without the flags, and one whose tag this add-on
+    does not know, which lands in the unlabelled block like an untagged one.
     """
+    if not ng.name.startswith(FRAMED_PREFIXES + (CONVENTION_PREFIX,)):
+        return OFF_CONVENTION
     matched = [p for p in FRAMED_PREFIXES if ng.name.startswith(p)]
     if matched:
         return max(matched, key=len)
@@ -800,6 +815,48 @@ def _is_child(node, frame) -> bool:
         return False
     parent = node.parent
     return parent is not None and parent.as_pointer() == frame.as_pointer()
+
+
+def _node_width(node) -> float:
+    """The width a node takes in a layout.
+
+    A node's ``width`` only settles once the editor has drawn it, and reports
+    the bare default until then, while the group it points at carries the width
+    a new node of it gets. The wider of the two is what the user sees.
+    """
+    group = getattr(node, "node_tree", None)
+    if group is None:
+        return node.width
+    return max(node.width, group.default_group_node_width)
+
+
+# Measured: a group node shows 4.8 more units of name per character, on top of
+# 62, and the property is an int rounded up to the nearest 10.
+WIDTH_PER_CHAR = 4.8
+WIDTH_BASE = 62
+WIDTH_STEP = 10
+
+
+def group_node_width(name: str) -> int:
+    """The width a group node needs to show `name`, rounded up to a round 10."""
+    return math.ceil((WIDTH_PER_CHAR * len(name) + WIDTH_BASE) / WIDTH_STEP) * WIDTH_STEP
+
+
+def fit_group_node_widths() -> int:
+    """Widen every local Geometry tree to its own name; how many were changed.
+
+    A linked tree is the library's to write, and Blender clamps the value to
+    60..700 itself, so the count is the only thing the caller has to report.
+    """
+    changed = 0
+    for ng in bpy.data.node_groups:
+        if ng.type != "GEOMETRY" or ng.library is not None:
+            continue
+        width = group_node_width(ng.name)
+        if ng.default_group_node_width != width:
+            ng.default_group_node_width = width
+            changed += 1
+    return changed
 
 
 class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
@@ -871,9 +928,15 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
                 existing.setdefault(node.node_tree.as_pointer(), []).append(node)
 
         # Frames size to their children, so the next block starts past them.
-        grid_width = 30
-        column = 160
-        row_height = 500
+        # Inside a frame the nodes flow like words in a text: each takes the
+        # width its group asks for, and the run wraps once the row is full. A
+        # row is as tall as its tallest node, and never less than one line: a
+        # node Blender has not measured yet reports far less than its drawn
+        # height.
+        row_length = 1800
+        line_height = 200
+        node_gap = 40
+        row_gap = 60
         padding = 40
         gap = 80
 
@@ -949,20 +1012,34 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
                     moved += 1
 
             # Alphabetical; duplicates keep the order they were found in.
+            # A node too wide for what is left of the row starts the next one,
+            # and it is widened to the slot it takes, so the frame fits it.
             placed.sort(key=lambda node: node.node_tree.name.casefold())
-            for i, node in enumerate(placed):
-                row, col = divmod(i, grid_width)
-                node.location = (col * column, -row * row_height)
+            x = 0.0
+            y = 0.0
+            row_height = 0.0
+            for node in placed:
+                width = _node_width(node)
+                node.width = width
+                if x and x + width > row_length:
+                    x = 0.0
+                    y -= max(row_height, line_height) + row_gap
+                    row_height = 0.0
+                node.location = (x, y)
+                x += width + node_gap
+                row_height = max(row_height, node.height)
 
             # Written after the children: a frame refits itself around them.
-            width = min(len(placed), grid_width) * column + padding
-            height = (-(-len(placed) // grid_width)) * row_height
-            owned = {node.as_pointer() for node in placed}
+            width = height = 0.0
             for node in node_tree.nodes:
-                if node.as_pointer() in owned or not _is_child(node, frame):
+                if not _is_child(node, frame):
                     continue
-                width = max(width, node.location.x + node.width + padding)
-                height = max(height, -node.location.y + node.height + padding)
+                occupied = node.location.x + _node_width(node)
+                width = max(width, occupied + padding)
+                height = max(
+                    height,
+                    -node.location.y + max(node.height, line_height) + padding,
+                )
             frame.width = width
             frame.height = height
             left = max(left, frame.location.x + frame.width + gap)
@@ -971,6 +1048,31 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
         if untouched:
             message += f", left {untouched} in place"
         self.report({"INFO"}, message)
+        return {"FINISHED"}
+
+
+class MYN_OT_fit_local_group_node_widths(bpy.types.Operator):
+    bl_idname = "node.myn_fit_local_group_node_widths"
+    bl_label = "MYN - Fit Local Group Node Widths"
+    bl_options = {"REGISTER", "UNDO"}
+
+    """Widen each local Geometry Nodes group node to fit its own name.
+
+    The width lives on the tree, not on the nodes, so every node instancing it
+    follows. Names are the only input: a group stored in a library keeps the
+    width its library gives it.
+    """
+
+    def execute(self, context):
+        local_groups = [
+            ng for ng in bpy.data.node_groups if ng.type == "GEOMETRY" and not ng.library
+        ]
+        if not local_groups:
+            self.report({"INFO"}, "No local Geometry Node groups found")
+            return {"FINISHED"}
+
+        changed = fit_group_node_widths()
+        self.report({"INFO"}, f"Fitted {changed} of {len(local_groups)} group width(s)")
         return {"FINISHED"}
 
 
@@ -1296,6 +1398,7 @@ classes = [
     MYN_OT_move_node_group,
     MYN_OT_AddLocalGeometryNodeGroups,
     MYN_OT_sync_local_geometry_node_groups,
+    MYN_OT_fit_local_group_node_widths,
     MYN_OT_rename_node_group,
     MYN_OT_find_nodegroup_socket_users,
     MYN_OT_rename_gn_modifiers_to_group_name,

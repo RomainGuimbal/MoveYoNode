@@ -26,6 +26,7 @@ ALWAYS_OPERATORS = (
     ("node.myn_migrate_file_to_lib", "Migrate File…"),
     ("node.add_local_geometry_node_groups", "Add Local Groups"),
     ("node.myn_sync_local_geometry_node_groups", "Sync Local Groups"),
+    ("node.myn_fit_local_group_node_widths", "Fit Group Widths"),
     ("object.myn_rename_gn_modifiers_to_group_name", "Rename Modifiers"),
 )
 
