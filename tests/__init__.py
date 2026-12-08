@@ -68,7 +68,7 @@ class MynTestCase(unittest.TestCase):
         }
         cfg.project_directory = str(self.tmpdir)
         # The preference names that file; no other setting depends on the name.
-        cfg.lib_file = str(self.tmpdir / f"{self.prefix} {preferences.LIB_FILE_WORD}.blend")
+        cfg.lib_file = str(self.tmpdir / f"{self.prefix} NodeLib.blend")
         self.addCleanup(self._restore_prefs)
 
     def _restore_prefs(self):

@@ -11,16 +11,13 @@ import bpy
 
 ADDON_ID = __package__ or "move_yo_node"
 
-# The node library the whole project links its groups from.
-LIB_FILE_WORD = "NodeLib"
-
 
 @dataclass
 class Settings:
     """Plain, instantiable mirror of the addon preferences."""
 
     project_directory: str = ""
-    lib_file: str = ""
+    lib_file: str = "NodeLib.blend"
 
 
 _settings = Settings()
@@ -28,28 +25,21 @@ _settings = Settings()
 
 def settings() -> Settings:
     """Current settings, synced from the registered preferences when available."""
-    prefs = registered_preferences()
+    addon = bpy.context.preferences.addons.get(ADDON_ID)
+    prefs = addon.preferences if addon is not None else None
     if prefs is not None:
         _settings.project_directory = prefs.project_directory
         _settings.lib_file = prefs.lib_file
     return _settings
 
 
-def registered_preferences(context=None):
-    """The live AddonPreferences, or None when the addon is not installed."""
-    context = context or bpy.context
-    addon = context.preferences.addons.get(ADDON_ID)
-    return addon.preferences if addon is not None else None
-
-
 class MYN_AddonPreferences(bpy.types.AddonPreferences):
     bl_idname = ADDON_ID
 
     project_directory: bpy.props.StringProperty(
-        name="Project Directory",
+        name="Working Directory",
         description=(
-            "Folder containing the .blend files of the project. "
-            "Leave empty to use the folder of the current .blend file"
+            "Folder containing the .blend files where your nodes are created and tested"
         ),
         default="",
         subtype="DIR_PATH",
@@ -57,11 +47,8 @@ class MYN_AddonPreferences(bpy.types.AddonPreferences):
 
     lib_file: bpy.props.StringProperty(
         name="Node Library",
-        description=(
-            "The .blend file storing the project's node groups. Leave empty to "
-            f"use '{LIB_FILE_WORD}.blend' beside the project files"
-        ),
-        default="",
+        description=("The .blend file storing the project's node groups"),
+        default=Settings.lib_file,
         subtype="FILE_PATH",
     )
 
@@ -70,8 +57,6 @@ class MYN_AddonPreferences(bpy.types.AddonPreferences):
         col = layout.column()
         col.prop(self, "project_directory")
         col.prop(self, "lib_file")
-        if not self.lib_file.strip():
-            col.label(text=f"Library: {lib_file_path(context)}", icon="INFO")
 
 
 def project_directory(context=None):
@@ -88,23 +73,16 @@ def project_directory(context=None):
     return Path.cwd()
 
 
-def blender_binary() -> str:
-    """Blender used for background work: the one this session already runs on,
-    since another build would write files this session cannot read back.
-    """
-    return bpy.app.binary_path
-
-
 def lib_file_path(context=None) -> Path:
     """Path of the single node library file: the preference names it directly
     instead of a folder and a naming rule, so it may sit outside the project
-    directory. Empty means the default beside the project files, so a project
-    that was never configured still has a library to create.
+    directory. A bare name resolves beside the project files, which is where a
+    project that never picked one still has a library to create.
     """
-    cfg = settings()
-    if cfg.lib_file.strip():
-        return Path(bpy.path.abspath(cfg.lib_file)).resolve()
-    return project_directory(context) / f"{LIB_FILE_WORD}.blend"
+    chosen = Path(settings().lib_file)
+    if chosen.is_absolute():
+        return chosen.resolve()
+    return project_directory(context) / chosen
 
 
 classes = [MYN_AddonPreferences]

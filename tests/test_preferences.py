@@ -33,14 +33,13 @@ class TestPreferencesPaths(MynTestCase):
             "moving the library must not move the folder that is scanned",
         )
 
-    def test_lib_file_path_defaults_beside_the_project_files(self):
-        """A project that never picked a library still has one to create."""
-        cfg = preferences.settings()
-        cfg.lib_file = ""
+    def test_lib_file_path_places_a_bare_name_beside_the_project_files(self):
+        """The property default is a bare name, placed beside the project files."""
+        preferences.settings().lib_file = "NodeLib.blend"
 
         self.assertEqual(
             preferences.lib_file_path(),
-            self.tmpdir / f"{preferences.LIB_FILE_WORD}.blend",
+            self.tmpdir / "NodeLib.blend",
         )
 
     def test_background_work_uses_the_running_binary(self):

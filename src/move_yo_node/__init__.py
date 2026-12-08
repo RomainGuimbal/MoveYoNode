@@ -51,7 +51,7 @@ def file_contains_node_group(filepath, ng_name: str) -> bool:
 def _blender_command(*args) -> list[str]:
     """Build a Blender command line that never touches the user's preferences."""
     return [
-        preferences.blender_binary(),
+        bpy.app.binary_path,
         "--background",
         "--factory-startup",
         # A script that does not compile must fail loudly: it exits 0 otherwise.
