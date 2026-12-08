@@ -114,3 +114,19 @@ def libraries_in_blend(bfile):
             continue
         paths.append(library_filepath(bfile.filepath.parent, name))
     return paths
+
+
+def used_datablocks_in_blend(bfile):
+    """Names of the linked datablocks a .blend file points at.
+
+    A linked datablock is stored in its library, so the file holds no block of
+    its own for it: only an ID block naming it, written once per datablock the
+    file uses directly. That block is the one place the file says which groups
+    of the library it uses, as opposed to merely linking it.
+    """
+    names = set()
+    for block in bfile.find_blocks_from_code(b"ID"):
+        name = decode(safe_get(block, b"name") or safe_get(block, (b"id", b"name")))
+        if name:
+            names.add(strip_id_code(name))
+    return names

@@ -272,10 +272,10 @@ def _scanned_files(context=None) -> list[Path]:
 UNREADABLE = "\0unreadable"
 
 # What one file contributes to the index, kept between calls: reading is slow.
-_index_cache: dict[Path, tuple[tuple[int, int], set[str], set[Path]]] = {}
+_index_cache: dict[Path, tuple[tuple[int, int], set[str], set[Path], set[str]]] = {}
 
 # The same index in the temp folder, so a new session does not scan again.
-_INDEX_VERSION = 2
+_INDEX_VERSION = 3
 _index_folder: Path | None = None
 _index_dirty = False
 
@@ -318,7 +318,7 @@ def _load_index(directory: Path) -> None:
 
     for name, entry in files.items():
         try:
-            mtime, size, stored, linked = entry
+            mtime, size, stored, linked, used = entry
             path = Path(name)
             stat = path.stat()
         except (OSError, TypeError, ValueError):
@@ -329,6 +329,7 @@ def _load_index(directory: Path) -> None:
             (mtime, size),
             set(stored),
             {Path(path) for path in linked},
+            set(used),
         )
 
 
@@ -344,7 +345,7 @@ def _save_index(directory: Path) -> None:
         except OSError:
             del _index_cache[path]
             continue
-        key, stored, linked = _index_cache[path]
+        key, stored, linked, used = _index_cache[path]
         if (stat.st_mtime_ns, stat.st_size) != key:
             del _index_cache[path]
             continue
@@ -353,6 +354,7 @@ def _save_index(directory: Path) -> None:
             key[1],
             sorted(stored),
             sorted(str(path) for path in linked),
+            sorted(used),
         ]
 
     payload = json.dumps(
@@ -369,10 +371,13 @@ def _save_index(directory: Path) -> None:
         print(f"[index] could not be saved: {exc}")
 
 
-def _file_index(path):
-    """The groups a .blend stores and the libraries it links.
+def _file_record(path):
+    """Everything the index keeps of one .blend: the groups it stores, the
+    libraries it links, and the datablocks of those libraries it uses.
 
-    ``fast_scan`` streams what BAT decompresses, so the two always agree.
+    A linked datablock lives in its library, so a file holds no block for it:
+    what it holds is one ID block naming each one it points at, which is the
+    only place a file says which groups of a library it actually uses.
     """
     global _index_dirty
 
@@ -380,7 +385,7 @@ def _file_index(path):
     key = (stat.st_mtime_ns, stat.st_size)
     cached = _index_cache.get(path)
     if cached is not None and cached[0] == key:
-        return cached[1], cached[2]
+        return cached[1:]
 
     summary = fast_scan.read_summary(path)
     if summary is None:
@@ -392,11 +397,23 @@ def _file_index(path):
             summary = (
                 {g["name"] for g in groups if not g["linked"]},
                 {Path(lib) for lib in bat_utils.libraries_in_blend(bfile)},
+                bat_utils.used_datablocks_in_blend(bfile),
             )
 
-    stored, linked = summary
-    _index_cache[path] = (key, stored, linked)
+    stored, linked, used = summary
+    _index_cache[path] = (key, stored, linked, used)
     _index_dirty = True
+    return stored, linked, used
+
+
+def _file_index(path):
+    """The groups a .blend stores and the libraries it links.
+
+    Every library a file links counts, whether the file uses that group or not:
+    a move relinks a candidate it need not have touched rather than trust a
+    reference it could not see.
+    """
+    stored, linked, _ = _file_record(path)
     return stored, linked
 
 

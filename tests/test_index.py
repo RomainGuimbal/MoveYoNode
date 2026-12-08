@@ -12,14 +12,16 @@ from move_yo_node import bat_utils, fast_scan, preferences
 from tests import MynTestCase, build_fixtures
 
 
-def bat_summary(path) -> tuple[set[str], set[Path]]:
+def bat_summary(path) -> tuple[set[str], set[Path], set[str]]:
     """The same answer as ``fast_scan.read_summary``, read with BAT."""
     with open_cached(Path(path)) as bfile:
         groups = bat_utils.node_groups_in_blend(bfile)
         linked = bat_utils.libraries_in_blend(bfile)
+        used = bat_utils.used_datablocks_in_blend(bfile)
     return (
         {g["name"] for g in groups if not g["linked"]},
         {Path(path) for path in linked},
+        used,
     )
 
 
@@ -60,17 +62,20 @@ class TestFastScan(IndexTestCase):
                 self.assertEqual(fast_scan.read_summary(path), bat_summary(path))
 
     def test_reads_stored_names_of_the_library(self):
-        stored, linked = fast_scan.read_summary(self.lib)
+        stored, linked, used = fast_scan.read_summary(self.lib)
         self.assertEqual(stored, {"BaseGroup", "LeafGroup", "MidGroup", "TopGroup"})
         self.assertEqual(linked, set())
+        self.assertEqual(used, set())
 
     def test_reads_the_library_a_project_file_links(self):
-        stored, linked = fast_scan.read_summary(self.main)
+        stored, linked, used = fast_scan.read_summary(self.main)
         self.assertEqual(stored, {"LocalGroup"})
         self.assertEqual({path.name for path in linked}, {self.lib.name})
+        # Used, not merely reachable: MidGroup and BaseGroup sit behind it.
+        self.assertEqual(used, {"TopGroup"})
 
     def test_resolves_a_relative_library_path(self):
-        _, linked = fast_scan.read_summary(self.main)
+        _, linked, _ = fast_scan.read_summary(self.main)
         self.assertEqual({path.resolve() for path in linked}, {self.lib.resolve()})
 
     def test_unreadable_file_is_refused(self):

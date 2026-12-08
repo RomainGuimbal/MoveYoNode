@@ -17,12 +17,13 @@ def _match(kind, storage, name="Target"):
     return {"kind": kind, "storage": storage, "name": name}
 
 
-def _file_result(path, filename, matches=(), error=None):
+def _file_result(path, filename, matches=(), error=None, library_only=False):
     """One entry of a scan, as _analyze_blend_file returns it."""
     return {
         "path": path,
         "filename": filename,
         "error": error,
+        "library_only": library_only,
         "matches": list(matches),
     }
 
@@ -109,6 +110,12 @@ class TestNodeReportAnalysis(MynTestCase):
         result = node_report._analyze_blend_file(self.lib, "Base")
         self.assertEqual(result["matches"], [_match("similar", "local", "BaseGroup")])
 
+    def test_a_file_linking_the_library_is_library_only(self):
+        """Main.blend links the library, so it can reach BaseGroup without it."""
+        result = node_report._analyze_blend_file(self.main, "BaseGroup")
+        self.assertEqual(result["matches"], [])
+        self.assertTrue(result["library_only"])
+
     def test_unreadable_file_reports_error(self):
         bogus = self.tmpdir / "SP Broken.blend"
         bogus.write_bytes(b"not a blend file")
@@ -155,11 +162,11 @@ class TestBuildReport(MynTestCase):
         text = self._report("TopGroup", self.main.resolve())
         self.assertNotIn("SP User.blend", text)
 
-    def test_a_file_that_links_the_library_references_its_groups(self):
-        """Linking the library is a direct reference to every group in it."""
+    def test_a_file_that_only_links_the_library_is_counted_not_listed(self):
+        """Linking the library reaches BaseGroup, but Main points at TopGroup."""
         text = self._report("BaseGroup", self.main.resolve())
-        self.assertIn("## SP Main.blend", text)
-        self.assertIn('- `exact` `linked` `current session`', text)
+        self.assertNotIn("## SP Main.blend", text)
+        self.assertIn("Unused library links : **1**", text)
 
     def test_a_scan_that_finds_nothing_lists_no_file(self):
         text = self._report("NoSuchGroup", self.main.resolve())

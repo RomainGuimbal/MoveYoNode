@@ -1,5 +1,6 @@
-"""Read a .blend's node groups and libraries without BAT's temporary copy, in
-one pass; unrecognised input returns None, never an empty result.
+"""Read a .blend's node groups, libraries and linked datablocks without BAT's
+temporary copy, in one pass; unrecognised input returns None, never an empty
+result.
 """
 
 import gzip
@@ -81,10 +82,20 @@ class _Layout:
                 continue
         raise _Unreadable("no name field on a library block")
 
+    def used_name(self, sdna_index: int, payload: bytes) -> str:
+        """Name of a linked datablock the file points at, without its ID code."""
+        for path in (b"name", (b"id", b"name")):
+            try:
+                return bat_utils.strip_id_code(self._text(sdna_index, payload, path))
+            except _Unreadable:
+                continue
+        raise _Unreadable("no name field on an ID block")
 
-def read_summary(path) -> tuple[set[str], set[Path]] | None:
-    """What one .blend stores and which libraries it links, or None when this
-    module cannot read the file and the caller must read it with BAT.
+
+def read_summary(path) -> tuple[set[str], set[Path], set[str]] | None:
+    """What one .blend stores, which libraries it links, and which datablocks of
+    those libraries it uses, or None when this module cannot read the file and
+    the caller must read it with BAT.
     """
     path = Path(path)
     try:
@@ -99,11 +110,12 @@ def read_summary(path) -> tuple[set[str], set[Path]] | None:
         return None
 
 
-def _scan(path: Path) -> tuple[set[str], set[Path]]:
+def _scan(path: Path) -> tuple[set[str], set[Path], set[str]]:
     """Walk one file once and read the blocks the index needs."""
     dna = None
     groups = []  # (struct index, payload) of every NT block
     libraries = []  # (struct index, payload) of every LI block
+    used = []  # (struct index, payload) of every ID block
 
     with open(path, "rb") as raw:
         stream = _stream(raw)
@@ -122,13 +134,15 @@ def _scan(path: Path) -> tuple[set[str], set[Path]]:
                 groups.append((fields[order[1]], _read_exact(stream, size)))
             elif code == b"LI":
                 libraries.append((fields[order[1]], _read_exact(stream, size)))
+            elif code == b"ID":
+                used.append((fields[order[1]], _read_exact(stream, size)))
             else:
                 _skip_exact(stream, size)
 
     if dna is None:
         raise _Unreadable("no DNA1 block")
-    if not groups and not libraries:
-        return set(), set()
+    if not groups and not libraries and not used:
+        return set(), set(), set()
 
     layout = _layout(path, dna, pointer_size, endian)
 
@@ -145,7 +159,15 @@ def _scan(path: Path) -> tuple[set[str], set[Path]]:
         name = layout.library_name(sdna_index, payload)
         if name:
             linked.add(Path(bat_utils.library_filepath(path.parent, name)))
-    return stored, linked
+
+    # Blender stores a linked datablock in its library, not here: what the file
+    # holds is one ID block naming each datablock of that library it points at.
+    in_use = set()
+    for sdna_index, payload in used:
+        name = layout.used_name(sdna_index, payload)
+        if name:
+            in_use.add(name)
+    return stored, linked, in_use
 
 
 def _layout(path: Path, dna: bytes, pointer_size: int, endian: bytes) -> _Layout:

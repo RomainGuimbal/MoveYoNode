@@ -16,55 +16,53 @@ COMMENT_WIDTH_MAX = 900.0
 
 
 def _index(path):
-    """What one .blend stores and which libraries it links, as the addon reads it.
+    """What one .blend stores, the libraries it links, and which linked groups
+    it uses, as the addon reads it.
 
-    Imported here: ``__init__`` defines ``_file_index`` after this module.
+    Imported here: ``__init__`` defines ``_file_record`` after this module.
     """
-    from . import _file_index
+    from . import _file_record
 
-    return _file_index(path)
-
-
-def _stored_names(path, stored_by_file):
-    """Names one file stores, remembered for the rest of the scan.
-
-    An unreadable library stores nothing; one outside the folder is read here.
-    """
-    if path not in stored_by_file:
-        try:
-            stored_by_file[path] = _index(path)[0]
-        except Exception:
-            stored_by_file[path] = set()
-    return stored_by_file[path]
+    return _file_record(path)
 
 
-def _references(path, stored_by_file):
+def _stores(path, name):
+    """True when that file stores a group of that name; unreadable means no."""
+    try:
+        return name in _index(path)[0]
+    except Exception:
+        return False
+
+
+def _references(path):
     """Every group name one file references, and how it gets it: ``local`` when
-    the file stores it, ``linked`` when a library it links does, one hop only
-    so indirect links stay out of the report.
+    the file stores it, ``linked`` when the file itself uses a linked one.
+
+    Merely linking a library adds nothing: that library holds every group of
+    it, which says nothing about the ones the file points at.
     """
-    stored, linked = _index(path)
-    stored_by_file[path] = stored
+    stored, _, used = _index(path)
 
     storages = {}
     for name in stored:
         storages.setdefault(name, set()).add("local")
-    for library in linked:
-        for name in _stored_names(library, stored_by_file):
+    for name in used:
+        if "local" not in storages.get(name, ()):
             storages.setdefault(name, set()).add("linked")
     return storages
 
 
-def _analyze_blend_file(path, target_name, stored_by_file=None):
-    """What one file says about `target_name`; `stored_by_file` carries the
-    names already read, so a library is read once however many files link it.
+def _analyze_blend_file(path, target_name):
+    """What one file says about `target_name`.
+
+    A file that links a library holding the group without using it is
+    `library_only`: worth knowing, but not a place the group is referenced.
     """
     path = path.resolve()
-    if stored_by_file is None:
-        stored_by_file = {}
 
     try:
-        storages = _references(path, stored_by_file)
+        storages = _references(path)
+        libraries = _index(path)[1]
     except Exception as exc:
         return {
             "path": path,
@@ -72,6 +70,7 @@ def _analyze_blend_file(path, target_name, stored_by_file=None):
             "error": f"{type(exc).__name__}: {exc}",
             "linked_target": False,
             "local_target": False,
+            "library_only": False,
             "variants": [],
             "matches": [],
         }
@@ -107,12 +106,20 @@ def _analyze_blend_file(path, target_name, stored_by_file=None):
         )
     )
 
+    linked_target = "linked" in storages.get(target_name, ())
+    local_target = "local" in storages.get(target_name, ())
+
     return {
         "path": path,
         "filename": path.name,
         "error": None,
-        "linked_target": "linked" in storages.get(target_name, ()),
-        "local_target": "local" in storages.get(target_name, ()),
+        "linked_target": linked_target,
+        "local_target": local_target,
+        "library_only": (
+            not linked_target
+            and not local_target
+            and any(_stores(library, target_name) for library in libraries)
+        ),
         "variants": variant_names,
         "matches": matches,
     }
@@ -152,7 +159,8 @@ def _with_session(entries, session):
 
 def build_report(target_name, results, current_path, session):
     """Render a scan as Markdown, the form a comment node shows; silent files
-    are left out so they cannot bury the ones that say something about it.
+    are left out so they cannot bury the ones that say something about it, and
+    files that link a library without using the group are only counted.
     """
     lines = [
         f'# "{target_name}"'
@@ -160,6 +168,7 @@ def build_report(target_name, results, current_path, session):
 
     linked_count = 0
     similar_count = 0
+    unused_count = 0
 
     for result in results:
         is_current = result["path"] == current_path
@@ -174,6 +183,8 @@ def build_report(target_name, results, current_path, session):
             entries = _with_session(entries, session)
 
         if not entries:
+            if result["library_only"]:
+                unused_count += 1
             continue
 
         lines.extend(["", f"## {result['filename']}"])
@@ -191,6 +202,7 @@ def build_report(target_name, results, current_path, session):
             "## Summary",
             f"Linked : **{linked_count}**",
             f"Similar : **{similar_count}**",
+            f"Unused library links : **{unused_count}** file(s)",
             f"{len(results)} files scanned",
         ]
     )
@@ -280,12 +292,7 @@ class MYN_OT_node_group_report(bpy.types.Operator):
         from . import _scanned_files
 
         blend_files = _scanned_files(context)
-        # One index for the whole folder, so a shared library is read once.
-        stored_by_file = {}
-        results = [
-            _analyze_blend_file(path, target_name, stored_by_file)
-            for path in blend_files
-        ]
+        results = [_analyze_blend_file(path, target_name) for path in blend_files]
 
         # The session's own copy, for a group it holds and has not saved yet.
         current_ng = bpy.data.node_groups.get(target_name)
