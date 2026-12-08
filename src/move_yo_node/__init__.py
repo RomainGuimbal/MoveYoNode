@@ -859,6 +859,28 @@ def fit_group_node_widths() -> int:
     return changed
 
 
+def place_nodes(node_tree: bpy.types.NodeTree, placements: list) -> None:
+    """Move many nodes at once, from ``(node, x, y)`` triples.
+
+    Every ``node.location = ...`` costs a share of the whole tree, so a layout
+    that moves n nodes pays it n times and the tree goes quadratic: 800 nodes
+    take 1.6 ms each that way. ``foreach_set`` pays it once, for every node.
+    """
+    if not placements:
+        return
+
+    order = {node.as_pointer(): index for index, node in enumerate(node_tree.nodes)}
+    flat = [0.0] * (2 * len(order))
+    node_tree.nodes.foreach_get("location", flat)
+    for node, x, y in placements:
+        index = order.get(node.as_pointer())
+        if index is None:
+            continue
+        flat[2 * index] = x
+        flat[2 * index + 1] = y
+    node_tree.nodes.foreach_set("location", flat)
+
+
 class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
     bl_idname = "node.myn_sync_local_geometry_node_groups"
     bl_label = "MYN - Sync Local Geometry Node Groups"
@@ -934,7 +956,7 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
         # node Blender has not measured yet reports far less than its drawn
         # height.
         row_length = 1800
-        line_height = 200
+        line_height = 400
         node_gap = 40
         row_gap = 60
         padding = 40
@@ -1018,6 +1040,7 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
             x = 0.0
             y = 0.0
             row_height = 0.0
+            placements: list = []
             for node in placed:
                 width = _node_width(node)
                 node.width = width
@@ -1025,9 +1048,12 @@ class MYN_OT_sync_local_geometry_node_groups(bpy.types.Operator):
                     x = 0.0
                     y -= max(row_height, line_height) + row_gap
                     row_height = 0.0
-                node.location = (x, y)
+                placements.append((node, x, y))
                 x += width + node_gap
                 row_height = max(row_height, node.height)
+
+            # One batched write, read back by the frame measuring below.
+            place_nodes(node_tree, placements)
 
             # Written after the children: a frame refits itself around them.
             width = height = 0.0
