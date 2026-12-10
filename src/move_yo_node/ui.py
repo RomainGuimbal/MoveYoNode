@@ -23,6 +23,7 @@ GROUP_OPERATORS = (
 
 # File-wide operators: their own poll says when they can run, so drawn enabled.
 ALWAYS_OPERATORS = (
+    ("node.myn_link_lib_node_groups", "Import Lib"),
     ("node.myn_migrate_file_to_lib", "Migrate File…"),
     ("node.add_local_geometry_node_groups", "Add Local Groups"),
     ("node.myn_sync_local_geometry_node_groups", "Sync Local Groups"),

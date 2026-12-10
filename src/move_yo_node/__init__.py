@@ -170,6 +170,23 @@ def link_node_group(target_filepath, ng_name: str):
     return data_to.node_groups[0]
 
 
+def link_lib_groups() -> list[str]:
+    """Link every group the library stores, skipping the ones already here.
+
+    A name the session already holds is left alone: linking it again would land
+    a second copy as ``name.001`` instead of the group the nodes point at.
+    """
+    library = str(preferences.lib_file_path())
+    with bpy.data.libraries.load(library, link=True, relative=True) as (
+        data_from,
+        data_to,
+    ):
+        data_to.node_groups = [
+            name for name in data_from.node_groups if name not in bpy.data.node_groups
+        ]
+    return [ng.name for ng in data_to.node_groups if ng is not None]
+
+
 # ─────────────────────────── REMAPPING ───────────────────────────────────── #
 
 
@@ -1437,6 +1454,30 @@ class MYN_OT_rename_gn_modifiers_to_group_name(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class MYN_OT_link_lib_node_groups(bpy.types.Operator):
+    bl_idname = "node.myn_link_lib_node_groups"
+    bl_label = "MYN - Link All Library Node Groups"
+    bl_description = "Link every node group the node library stores into this file"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        library = preferences.lib_file_path(context)
+        if not library.is_file():
+            self.report({"ERROR"}, f"No node library at {library}")
+            return {"CANCELLED"}
+        # Linking the library from itself would land a copy of every group.
+        if bpy.data.filepath and Path(bpy.data.filepath).resolve() == library.resolve():
+            self.report({"ERROR"}, "This file is the node library")
+            return {"CANCELLED"}
+
+        linked = link_lib_groups()
+        if linked:
+            self.report({"INFO"}, f"Linked {len(linked)} node group(s)")
+        else:
+            self.report({"INFO"}, "Every node group of the library is already here")
+        return {"FINISHED"}
+
+
 classes = [
     MYN_OT_move_node_group,
     MYN_OT_AddLocalGeometryNodeGroups,
@@ -1445,6 +1486,7 @@ classes = [
     MYN_OT_rename_node_group,
     MYN_OT_find_nodegroup_socket_users,
     MYN_OT_rename_gn_modifiers_to_group_name,
+    MYN_OT_link_lib_node_groups,
 ]
 
 

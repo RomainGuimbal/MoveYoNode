@@ -6,8 +6,7 @@ project. Linked data must stay valid and the dependency hierarchy preserved.
 
 ## Blender
 Blender 5.3. Every invocation: `--factory-startup`, plus
-`bpy.context.preferences.use_preferences_save = False`. Never the GUI, never
-no flags, never `--background` alone.
+`bpy.context.preferences.use_preferences_save = False`. Never no flags, never `--background` alone.
 
 ## Comment nodes (Blender 5.3)
 Verified by probe, not assumption. The node editor's new Comment node is a real
