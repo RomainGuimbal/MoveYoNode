@@ -500,7 +500,6 @@ class MYN_OT_push_node_group(bpy.types.Operator):
 
     def draw(self, context):
         col = self.layout.column()
-        col.label(text=f"Group: {self.ng.name}")
         col.label(text=f"From:  {Path(bpy.data.filepath).name}")
         col.label(text=f"To:    {lib_file_path().name}")
         if self.note:
