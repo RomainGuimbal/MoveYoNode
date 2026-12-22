@@ -16,8 +16,9 @@ class TestPreferencesPaths(MynTestCase):
         self.assertTrue(preferences.lib_file_path().is_file())
 
     def test_background_work_uses_the_running_binary(self):
+        """The running Blender, or `blender` on PATH when bpy is only a module."""
         from move_yo_node import _blender_command
 
         command = _blender_command("--python", "script.py")
-        self.assertEqual(command[0], bpy.app.binary_path)
+        self.assertEqual(command[0], bpy.app.binary_path or "blender")
         self.assertIn("--factory-startup", command)

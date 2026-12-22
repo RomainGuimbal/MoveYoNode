@@ -49,10 +49,19 @@ def file_contains_node_group(filepath, ng_name: str) -> bool:
 # ─────────────────────────── BLENDER SUBPROCESS ──────────────────────────── #
 
 
+def _blender_executable() -> str:
+    """The Blender a background script runs in: the running one, else `PATH`'s.
+
+    ``bpy.app.binary_path`` is empty when ``bpy`` was imported as a module
+    instead of run as Blender, so the bare name keeps the spawn working there.
+    """
+    return bpy.app.binary_path or "blender"
+
+
 def _blender_command(*args) -> list[str]:
     """Build a Blender command line that never touches the user's preferences."""
     return [
-        bpy.app.binary_path,
+        _blender_executable(),
         "--background",
         "--factory-startup",
         # A script that does not compile must fail loudly: it exits 0 otherwise.
