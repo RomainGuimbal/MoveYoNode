@@ -7,7 +7,7 @@ tagline = "Keep every node group of a project in one linked library"
 maintainer = "Romain Guimbal"
 type = "add-on"
 
-website = "https://github.com/RomainGuimbal/Node-Organizer"
+website = "https://github.com/RomainGuimbal/MoveYoNode"
 
 tags = ["Geometry Nodes"]
 
