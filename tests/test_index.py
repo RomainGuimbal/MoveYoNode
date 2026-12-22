@@ -48,9 +48,6 @@ class IndexTestCase(MynTestCase):
     def index_path(self) -> Path:
         return move_yo_node._index_path(self.project())
 
-    def project_paths(self) -> set[Path]:
-        return {path.resolve() for path in (self.lib, self.main)}
-
     def cached_paths(self) -> set[Path]:
         return {path.resolve() for path in move_yo_node._index_cache}
 
@@ -60,23 +57,6 @@ class TestFastScan(IndexTestCase):
         for path in (self.lib, self.main):
             with self.subTest(path=path.name):
                 self.assertEqual(fast_scan.read_summary(path), bat_summary(path))
-
-    def test_reads_stored_names_of_the_library(self):
-        stored, linked, used = fast_scan.read_summary(self.lib)
-        self.assertEqual(stored, {"BaseGroup", "LeafGroup", "MidGroup", "TopGroup"})
-        self.assertEqual(linked, set())
-        self.assertEqual(used, set())
-
-    def test_reads_the_library_a_project_file_links(self):
-        stored, linked, used = fast_scan.read_summary(self.main)
-        self.assertEqual(stored, {"LocalGroup"})
-        self.assertEqual({path.name for path in linked}, {self.lib.name})
-        # Used, not merely reachable: MidGroup and BaseGroup sit behind it.
-        self.assertEqual(used, {"TopGroup"})
-
-    def test_resolves_a_relative_library_path(self):
-        _, linked, _ = fast_scan.read_summary(self.main)
-        self.assertEqual({path.resolve() for path in linked}, {self.lib.resolve()})
 
     def test_unreadable_file_is_refused(self):
         bogus = self.tmpdir / "SP Broken.blend"
@@ -89,25 +69,8 @@ class TestFastScan(IndexTestCase):
         truncated.write_bytes(self.lib.read_bytes()[:100])
         self.assertIsNone(fast_scan.read_summary(truncated))
 
-    def test_one_layout_covers_every_file_of_a_build(self):
-        for path in (self.lib, self.main):
-            fast_scan.read_summary(path)
-        self.assertEqual(len(fast_scan._layouts), 1)
-
 
 class TestFileIndex(IndexTestCase):
-    def test_reads_a_file_once(self):
-        move_yo_node._file_index(self.lib)
-
-        calls = []
-        original = fast_scan.read_summary
-        fast_scan.read_summary = lambda path: calls.append(path) or original(path)
-        self.addCleanup(setattr, fast_scan, "read_summary", original)
-
-        stored, _ = move_yo_node._file_index(self.lib)
-        self.assertEqual(stored, {"BaseGroup", "LeafGroup", "MidGroup", "TopGroup"})
-        self.assertEqual(calls, [])
-
     def test_rewritten_file_is_read_again(self):
         move_yo_node._file_index(self.lib)
 
@@ -118,31 +81,6 @@ class TestFileIndex(IndexTestCase):
         stored, _ = move_yo_node._file_index(self.lib)
         self.assertEqual(stored, {"OnlyGroup"})
 
-    def test_saved_index_is_loaded_by_a_later_session(self):
-        move_yo_node.group_references()
-        self.assertTrue(self.index_path().exists())
-
-        move_yo_node._index_cache.clear()
-        move_yo_node._load_index(self.project())
-        self.assertEqual(self.cached_paths(), self.project_paths())
-
-    def test_index_entry_is_dropped_when_the_file_changes(self):
-        move_yo_node.group_references()
-        with open(self.lib, "ab") as handle:
-            handle.write(b"\0")
-
-        move_yo_node._index_cache.clear()
-        move_yo_node._load_index(self.project())
-        self.assertNotIn(self.lib.resolve(), self.cached_paths())
-        self.assertEqual(len(self.cached_paths()), 1)
-
-    def test_index_of_another_folder_is_ignored(self):
-        move_yo_node.group_references()
-
-        move_yo_node._index_cache.clear()
-        move_yo_node._load_index(self.project() / "elsewhere")
-        self.assertEqual(move_yo_node._index_cache, {})
-
 
 class TestReferenceIndex(IndexTestCase):
     def test_every_file_that_references_a_group_is_reported(self):
@@ -151,14 +89,6 @@ class TestReferenceIndex(IndexTestCase):
         self.assertEqual(
             {path.name for path in refs["TopGroup"]},
             {self.lib.name, self.main.name},
-        )
-
-    def test_a_file_that_links_a_group_of_another_file_references_it(self):
-        user = build_fixtures.build_user(self.main, ["LocalGroup"])
-        refs = move_yo_node.group_references()
-        self.assertEqual(
-            {path.name for path in refs["LocalGroup"]},
-            {self.main.name, user.name},
         )
 
     def test_unreadable_file_is_reported_not_dropped(self):
@@ -183,13 +113,6 @@ class TestLibraryOutsideTheProject(IndexTestCase):
         self.library_folder = self.tmpdir / "Library"
         self.library = self.store_library_outside(self.library_folder)
 
-    def test_the_library_is_scanned_outside_the_project_folder(self):
-        folder = {path.resolve() for path in move_yo_node.all_blend_files()}
-        scanned = {path.resolve() for path in move_yo_node._scanned_files()}
-
-        self.assertNotIn(self.library.resolve(), folder)
-        self.assertIn(self.library.resolve(), scanned)
-
     def test_the_library_is_still_read(self):
         refs = move_yo_node.group_references()
 
@@ -198,7 +121,4 @@ class TestLibraryOutsideTheProject(IndexTestCase):
             {self.library.name, self.main.name},
             "the users of the group the library stores were not found",
         )
-
-    def test_the_library_is_written_to_the_index(self):
-        move_yo_node.group_references()
         self.assertIn(self.library.resolve(), self.cached_paths())

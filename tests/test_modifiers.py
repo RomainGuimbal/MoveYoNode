@@ -21,31 +21,18 @@ class TestRenameModifiers(MynTestCase):
 
     def test_renames_modifier_to_group_name(self):
         obj, mod = self._object_with_modifier("Obj", self.ng)
+        other, other_mod = self._object_with_modifier("Other", self.ng)
         bpy.ops.object.myn_rename_gn_modifiers_to_group_name()
         self.assertEqual(mod.name, "BaseGroup")
+        self.assertEqual(other_mod.name, "BaseGroup")
 
-    def test_ignores_non_nodes_modifiers(self):
+    def test_ignores_modifiers_that_are_not_renamed(self):
+        """Only a node modifier holding a group takes a new name."""
         mesh = bpy.data.meshes.new("PlainMesh")
         obj = bpy.data.objects.new("Plain", mesh)
         bpy.context.scene.collection.objects.link(obj)
-        mod = obj.modifiers.new("Subdiv", "SUBSURF")
+        subdiv = obj.modifiers.new("Subdiv", "SUBSURF")
+        empty = obj.modifiers.new("EmptyGN", "NODES")
         bpy.ops.object.myn_rename_gn_modifiers_to_group_name()
-        self.assertEqual(mod.name, "Subdiv")
-
-    def test_ignores_nodes_modifier_without_group(self):
-        mesh = bpy.data.meshes.new("EmptyMesh")
-        obj = bpy.data.objects.new("Empty", mesh)
-        bpy.context.scene.collection.objects.link(obj)
-        mod = obj.modifiers.new("EmptyGN", "NODES")
-        bpy.ops.object.myn_rename_gn_modifiers_to_group_name()
-        self.assertEqual(mod.name, "EmptyGN")
-
-    def test_renames_across_multiple_objects(self):
-        obj_a, mod_a = self._object_with_modifier("A", self.ng)
-        obj_b, mod_b = self._object_with_modifier("B", self.ng)
-        bpy.ops.object.myn_rename_gn_modifiers_to_group_name()
-        self.assertEqual(mod_a.name, "BaseGroup")
-        self.assertEqual(mod_b.name, "BaseGroup")
-
-    def test_operator_is_registered(self):
-        self.assertTrue(hasattr(bpy.types, "OBJECT_OT_myn_rename_gn_modifiers_to_group_name"))
+        self.assertEqual(subdiv.name, "Subdiv")
+        self.assertEqual(empty.name, "EmptyGN")
