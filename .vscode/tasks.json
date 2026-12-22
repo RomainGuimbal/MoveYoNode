@@ -29,5 +29,21 @@
             ],
             "problemMatcher": []
         },
+        {
+            "label": "Build",
+            "type": "shell",
+            "command": "blender",
+            "args": [
+                "--command",
+                "extension",
+                "build",
+                "--source-dir",
+                "${workspaceFolder}/src/move_yo_node",
+                "--output-dir",
+                "${workspaceFolder}/..",
+                "--verbose"
+            ],
+            "problemMatcher": []
+        },
     ]
 }
